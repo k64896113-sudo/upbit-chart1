@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b1016">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<title>상승 레이더 v1.1</title>
+<title>상승 레이더 v1.2</title>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
 <style>
 :root{--bg:#0b1016;--panel:#121a23;--line:#1f2a36;--ink:#e6edf3;--mute:#8b9aab;--up:#ef4b5f;--down:#3b82f6;--acc:#f5c542}
@@ -309,6 +309,7 @@ async function scan(){
     const byAcc=[...uni].sort((a,b)=>((LIVE[b]||{}).accel||0)-((LIVE[a]||{}).accel||0)).slice(0,Math.round(CFG.pool*.3));
     const byChg=[...uni].sort((a,b)=>tks[b].signed_change_rate-tks[a].signed_change_rate).slice(0,Math.round(CFG.pool*.25));
     const pool=[...new Set([...byVal,...byAcc,...byChg])].slice(0,CFG.pool);
+    ST.diag={mk:Object.keys(MARKETS).length,tk:Object.keys(tks).length,uni:uni.length,pool:pool.length,cand:0,err:0};
     const btcD=await candles('KRW-BTC','days',200);
     const btcRet7=btcD&&btcD.length>8?btcD[btcD.length-1].trade_price/btcD[btcD.length-8].trade_price-1:null;
     const usdtKrw=(tks['KRW-USDT']||{}).trade_price;
@@ -318,7 +319,7 @@ async function scan(){
     const coins=[];
     for(let i=0;i<pool.length;i++){const m=pool[i];setProg(.05+.75*i/pool.length);
       try{const D=await candles(m,'days',200),H=await candles(m,'minutes/60',200);
-        if(!D||D.length<30||!H||H.length<50)continue;const c=analyze(m,MARKETS[m],tks[m],D,H,obs[m],ctx);scoreFC(c);coins.push(c)}
+        if(!D||D.length<30||!H||H.length<50){ST.diag.err++;continue}ST.diag.cand++;const c=analyze(m,MARKETS[m],tks[m],D,H,obs[m],ctx);scoreFC(c);coins.push(c)}
       catch(e){log(`${m} 분석 오류: ${e.message}`)}}
     const rels=coins.map(c=>c.M.rel7).filter(x=>x!=null);const breadth=rels.length?rels.filter(r=>r>0).length/rels.length:null;
     const macro=await computeMacro(btcD,breadth,usdtKrw);
@@ -355,7 +356,7 @@ let minScore=62,hideFlag=false,view='coins',unseen=0;const open=new Set();
 
 function renderCoins(){
   const el=$('coins');
-  if(!ST.coins.length){if(!ST.scanning&&ST.updated)el.innerHTML='<div class="empty">분석 결과가 없습니다. 네트워크를 확인하고 다시 스캔하세요.</div>';return}
+  if(!ST.coins.length){if(!ST.scanning&&ST.updated){const d=ST.diag||{};el.innerHTML=`<div class="empty">분석 결과가 없습니다.<br><span class="num" style="font-size:12px">진단: 마켓 ${(d.mk==null?'-':d.mk)} · 시세 ${(d.tk==null?'-':d.tk)} · 대상 ${(d.uni==null?'-':d.uni)} · 분석 ${(d.cand||0)}/${(d.pool||0)}<br>${esc(NET.lastErr||'')}<br>${esc(ST.log.slice(0,4).join(' / '))}</span><br>시장 탭 ▸ "지금 다시 스캔"을 눌러 보세요.</div>`}return}
   const list=ST.coins.filter(c=>c.score>=minScore&&!(hideFlag&&c.flags.length));
   if(!list.length){el.innerHTML='<div class="empty">조건에 맞는 후보가 없습니다.<br>필터를 "전체"로 바꿔 보세요.</div>';return}
   el.innerHTML=list.map((c,i)=>{const lv=LIVE[c.market]||{},p=lv.price!=null?lv.price:c.price,ch=lv.chg!=null?lv.chg:c.chg,M=c.M,pl=c.plan;
@@ -421,7 +422,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!ST.scann
 
 /* ───────── 시작 ───────── */
 (async()=>{
-  log('시작 v1.1');renderMeta();
+  log('시작 v1.2');renderMeta();
   setInterval(renderMeta,1000);
   try{await tick()}catch(e){log('시세 오류: '+e.message)}
   scan();
