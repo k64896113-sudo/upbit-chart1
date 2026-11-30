@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b1016">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<title>상승 레이더 v1.3</title>
+<title>상승 레이더 v2.0</title>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
 <style>
 :root{--bg:#0b1016;--panel:#121a23;--line:#1f2a36;--ink:#e6edf3;--mute:#8b9aab;--up:#ef4b5f;--down:#3b82f6;--acc:#f5c542}
@@ -78,7 +78,7 @@ h2{font-size:14px;color:var(--mute);margin:16px 2px 8px;font-weight:600}
       <button class="fbtn" data-min="75">강함 75+</button>
       <button class="fbtn" data-flag="1">플래그 숨김</button>
     </div>
-    <div id="coins"><div class="empty">첫 스캔 중입니다 (약 20~40초).<br>화면을 켜 둔 채 기다려 주세요.</div></div>
+    <div id="coins"><div class="empty">첫 스캔 중입니다 (약 30~60초).<br>화면을 켜 둔 채 기다려 주세요.</div></div>
   </section>
 
   <section class="view" id="v-surge">
@@ -141,53 +141,72 @@ function obvRatio(c,v,n){n=Math.min(n,c.length-1);let num=0,den=0;for(let i=c.le
 const pctRank=(x,a)=>a.length?a.filter(y=>y<=x).length/a.length:null;
 const avg=a=>a.reduce((s,x)=>s+x,0)/a.length;
 
-/* ───────── 네트워크 ───────── */
-let upLast=0;
-const PROXIES=[u=>'https://corsproxy.io/?url='+encodeURIComponent(u),u=>'https://api.codetabs.com/v1/proxy?quest='+encodeURIComponent(u)];
-const ROUTE={}; // host → -1 직접, 0.. 프록시 번호
-const NET={ok:0,fail:0,lastErr:'',limited:0,rl:0};
-async function once(url,ms){const ac=new AbortController(),t=setTimeout(()=>ac.abort(),ms);
-  try{const r=await fetch(url,{signal:ac.signal,cache:'no-store'});clearTimeout(t);if(r.status===429||r.status===418)return{retry:true,code:r.status};if(!r.ok)return{err:'HTTP '+r.status};return{data:await r.json()}}
-  catch(e){clearTimeout(t);return{err:e.name==='AbortError'?'시간초과':(e.message||'연결 차단')}}}
-async function getJSON(url,tries=2){
-  const host=url.split('/')[2];let last='';
-  const routes=ROUTE[host]!=null?[ROUTE[host]]:[-1,0,1];
-  for(const rt of routes){
-    for(let i=0;i<tries;i++){
-      const u=rt<0?url:PROXIES[rt](url);
-      const r=await once(u,rt<0?8000:15000);
-      if(r.data!==undefined){if(ROUTE[host]==null){ROUTE[host]=rt;if(rt>=0)log(host+' 직접 연결 불가 → 우회 경로 사용')}NET.ok++;NET.rl=0;return r.data}
-      if(r.retry){last=(r.code===418?'418 일시 차단':'429 요청 과다')+' – 잠시 후 재시도';NET.limited=Date.now();await sleep(r.code===418?8000:1500*(i+1)**2);if(i===tries-1&&rt<0)i--;if(Date.now()-NET.limited>0&&++NET.rl>6){NET.rl=0;break}continue}
-      last=r.err;await sleep(300*(i+1));
-    }
+/* ───────── 네트워크 ─────────
+   업비트: 브라우저(Origin 헤더) 요청은 10초당 1회 → REST는 11초 간격 큐, 실시간 시세는 WebSocket
+   바이낸스(data-api.binance.vision): 캔들·거래량·체결 매수비율 */
+const NET={ok:0,fail:0,lastErr:'',ws:'연결 전'};
+async function getJSON(url,tries=2,ms=10000){
+  let last='';
+  for(let i=0;i<tries;i++){
+    const ac=new AbortController(),t=setTimeout(()=>ac.abort(),ms);
+    try{const r=await fetch(url,{signal:ac.signal,cache:'no-store'});clearTimeout(t);
+      if(r.status===429||r.status===418){last=r.status+' 요청 제한';await sleep(3000*(i+1));continue}
+      if(!r.ok){last='HTTP '+r.status;await sleep(500);continue}
+      NET.ok++;return await r.json()}
+    catch(e){clearTimeout(t);last=e.name==='AbortError'?'시간초과':(e.message||'연결 차단');await sleep(500*(i+1))}
   }
-  if(ROUTE[host]!=null&&routes.length===1)delete ROUTE[host];
-  NET.fail++;NET.lastErr=host+': '+last;
+  NET.fail++;NET.lastErr=url.split('/')[2]+': '+last;
   log(`요청 실패 ${url.split('?')[0].replace(/^https:\/\//,'')} (${last})`);return null;
 }
-async function up(path,params={}){ // 업비트 초당 10회 제한 → 8회
-  const G=Date.now()-NET.limited<60000?400:180;const wait=upLast+G-Date.now();upLast=Math.max(Date.now(),upLast+G);if(wait>0)await sleep(wait);
-  return getJSON(UPBIT+path+'?'+new URLSearchParams(params));
+// 업비트 REST 직렬 큐 (11초 간격)
+let upChain=Promise.resolve(),upNext=0;
+function up(path,params={}){
+  const job=upChain.then(async()=>{const w=upNext-Date.now();if(w>0)await sleep(w);
+    const d=await getJSON(UPBIT+path+'?'+new URLSearchParams(params),1);upNext=Date.now()+11000;return d});
+  upChain=job.catch(()=>null);return job;
 }
 const CACHE={};
 async function cached(k,ttl,fn){const h=CACHE[k];if(h&&Date.now()-h.t<ttl*1000)return h.v;const v=await fn();if(v!=null){CACHE[k]={t:Date.now(),v};return v}return h?h.v:null}
 
 async function fetchMarkets(){
-  const d=await up('/market/all',{isDetails:'true'})||[];const o={};
+  const d=await up('/market/all',{isDetails:'true'});if(!d)return null;const o={};
   for(const m of d){if(!m.market.startsWith('KRW-'))continue;const ev=m.market_event||{};
     const warn=!!ev.warning||m.market_warning==='CAUTION';const flags=warn?['유의종목']:[];
     for(const[k,v]of Object.entries(ev.caution||{}))if(v)flags.push(CAUTION[k]||k);
     o[m.market]={name:m.korean_name||m.market,warning:warn,flags}}
   return o;
 }
-async function fetchTickers(ms){let o=[];for(let i=0;i<ms.length;i+=100)o=o.concat(await up('/ticker',{markets:ms.slice(i,i+100).join(',')})||[]);return o}
-async function candles(m,unit,count=200){const d=await up('/candles/'+unit,{market:m,count});return d?d.reverse():null}
-async function orderbooks(ms){const o={};for(let i=0;i<ms.length;i+=30){const d=await up('/orderbook',{markets:ms.slice(i,i+30).join(',')})||[];d.forEach(x=>o[x.market]=x)}return o}
-async function buyRatio(m){const d=await up('/trades/ticks',{market:m,count:300});if(!d)return null;let b=0,t=0;for(const x of d){const v=x.trade_price*x.trade_volume;t+=v;if(x.ask_bid==='BID')b+=v}return t?b/t:null}
+// 업비트 실시간 시세 (WebSocket) — 전체 KRW 마켓 1회 구독
+const TK={};let ws=null,wsLast=0;
+function connectWS(){
+  const codes=Object.keys(MARKETS);if(!codes.length)return;
+  try{ws&&ws.close()}catch(e){}
+  try{ws=new WebSocket('wss://api.upbit.com/websocket/v1')}catch(e){NET.ws='생성 실패';return}
+  ws.binaryType='arraybuffer';NET.ws='연결 중';
+  ws.onopen=()=>{NET.ws='연결됨';ws.send(JSON.stringify([{ticket:'rr'+Date.now()},{type:'ticker',codes}]))};
+  ws.onmessage=e=>{try{const t=JSON.parse(typeof e.data==='string'?e.data:new TextDecoder().decode(e.data));
+    if(t.code){TK[t.code]={market:t.code,trade_price:t.trade_price,signed_change_rate:t.signed_change_rate,acc_trade_price:t.acc_trade_price,acc_trade_price_24h:t.acc_trade_price_24h};wsLast=Date.now()}}catch(x){}};
+  ws.onclose=()=>{NET.ws='끊김';setTimeout(()=>{if(Date.now()-wsLast>20000)connectWS()},15000)};
+  ws.onerror=()=>{NET.ws='오류'};
+}
+// WS가 안 될 때만 REST로 전체 시세 1회 (모든 마켓을 한 번에)
+async function restTickers(){const d=await up('/ticker',{markets:Object.keys(MARKETS).join(',')});if(d)d.forEach(t=>TK[t.market]=t);return !!d}
+const wsAlive=()=>Date.now()-wsLast<30000&&Object.keys(TK).length>=Math.min(20,Object.keys(MARKETS).length*.8);
+
+// 바이낸스
+const BN='https://data-api.binance.vision/api/v3';
+const bn24=()=>cached('bn24',60,async()=>{const d=await getJSON(BN+'/ticker/24hr?type=MINI',2,15000);if(!d)return null;const o={};d.forEach(x=>o[x.symbol]={last:+x.lastPrice,qv:+x.quoteVolume});return o}).then(v=>v||{});
+async function klines(sym,interval,limit=200){
+  const d=await getJSON(`${BN}/klines?symbol=${sym}&interval=${interval}&limit=${limit}`);
+  return d&&d.length?d.map(k=>({o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5],qv:+k[7],tb:+k[10]})):null;
+}
 const funding=()=>cached('fund',300,async()=>{const d=await getJSON('https://fapi.binance.com/fapi/v1/premiumIndex');if(!d)return null;const o={};d.forEach(x=>o[x.symbol]=+x.lastFundingRate);return o}).then(v=>v||{});
-const spot=()=>cached('spot',60,async()=>{const d=await getJSON('https://api.binance.com/api/v3/ticker/price');if(!d)return null;const o={};d.forEach(x=>o[x.symbol]=+x.price);return o}).then(v=>v||{});
-async function oiChange(s){const d=await getJSON(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${s}&period=1h&limit=25`);if(!d||d.length<2)return null;const a=+d[0].sumOpenInterestValue,b=+d[d.length-1].sumOpenInterestValue;return a?b/a-1:null}
-const cgMarkets=()=>cached('cg',1800,async()=>{let rows=[];for(const p of[1,2]){const d=await getJSON(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250&page=${p}`);if(!d)break;rows=rows.concat(d);await sleep(1500)}if(!rows.length)return null;const o={};rows.forEach(r=>{const s=(r.symbol||'').toUpperCase();if(!o[s])o[s]=r});return o}).then(v=>v||{});
+async function oiChange(s){const d=await getJSON(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${s}&period=1h&limit=25`,1);if(!d||d.length<2)return null;const a=+d[0].sumOpenInterestValue,b=+d[d.length-1].sumOpenInterestValue;return a?b/a-1:null}
+const cgMarkets=()=>cached('cg',1800,async()=>{let rows=[];for(const p of[1,2]){const d=await getJSON(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250&page=${p}`,1);if(!d)break;rows=rows.concat(d);await sleep(1500)}if(!rows.length)return null;const o={};rows.forEach(r=>{const s=(r.symbol||'').toUpperCase();if(!o[s])o[s]=r});return o}).then(v=>v||{});
+// 업비트 일봉(국내 거래대금 7일 평균용) — 11초 큐로 천천히 채우는 캐시
+const UPD=LS('rr_upd',{});let updPending=0;
+function queueUpbitDaily(ms){for(const m of ms){const h=UPD[m];if(h&&Date.now()-h.t<6*3600e3)continue;if(updPending>=6)break;updPending++;
+  up('/candles/days',{market:m,count:8}).then(d=>{if(d&&d.length>=8){UPD[m]={t:Date.now(),prev7:avg(d.slice(1,8).map(x=>x.candle_acc_trade_price))};SV('rr_upd',UPD)}}).finally(()=>updPending--)}}
 
 /* ───────── 거시 ───────── */
 async function computeMacro(btcD,breadth,usdtKrw){
@@ -212,20 +231,25 @@ async function computeMacro(btcD,breadth,usdtKrw){
 
 /* ───────── 코인 분석 ───────── */
 const kimpS=r=>r==null?null:r<-.01?.4:r<0?.7:r<=.03?1:r<=.06?.5:r<=.1?.2:.05;
-function analyze(m,info,tk,D,H,ob,ctx){
-  const sym=m.split('-')[1],c=D.map(x=>x.trade_price),hi=D.map(x=>x.high_price),lo=D.map(x=>x.low_price),val=D.map(x=>x.candle_acc_trade_price);
-  const ch=H.map(x=>x.trade_price),hval=H.map(x=>x.candle_acc_trade_price),hvol=H.map(x=>x.candle_acc_trade_volume);
+// D/H: 바이낸스 캔들(가격은 원화로 환산한 값) {o,h,l,c,v,qv,tb}
+function analyze(m,info,tk,D,H,ctx){
+  const sym=m.split('-')[1],c=D.map(x=>x.c),hi=D.map(x=>x.h),lo=D.map(x=>x.l),qv=D.map(x=>x.qv);
+  const ch=H.map(x=>x.c),hq=H.map(x=>x.qv),hv=H.map(x=>x.v);
   const p=tk.trade_price,chg=tk.signed_change_rate,R=[],M={},L=c.length-1,HL=ch.length-1;
-  // 거래량
-  const prev7=val.slice(-8,-1),vrDay=prev7.length&&avg(prev7)>0?tk.acc_trade_price_24h/avg(prev7):null;
-  const base=hval.slice(-26,-2),vr1h=base.length&&avg(base)>0?hval[HL-1]/avg(base):null;
-  const obv=obvRatio(ch,hvol,48);
+  // 1) 거래량: 업비트 7일평균 캐시가 있으면 국내 기준, 없으면 바이낸스 기준
+  const up7=UPD[m];let vrDay=null,vrSrc='';
+  if(up7&&up7.prev7>0){vrDay=tk.acc_trade_price_24h/up7.prev7;vrSrc='업비트'}
+  else{const b=ctx.bn[sym+'USDT'],prev7=qv.slice(-8,-1);if(b&&prev7.length&&avg(prev7)>0){vrDay=b.qv/avg(prev7);vrSrc='글로벌'}}
+  const base=hq.slice(-26,-2),vr1h=base.length&&avg(base)>0?hq[HL-1]/avg(base):null;
+  const obv=obvRatio(ch,hv,48);
   let sVol=wavg([[lin(vrDay,1,3),.4],[lin(vr1h,1,4),.35],[lin(obv,-.1,.4),.25]])||0;if(chg<-.02)sVol*=.5;
-  Object.assign(M,{vrDay,vr1h,obv});
-  if(vrDay>=2)R.push(`거래대금 7일평균 ${vrDay.toFixed(1)}배`);
+  const krShare=ctx.bn[sym+'USDT']&&ctx.usdtKrw?tk.acc_trade_price_24h/(ctx.bn[sym+'USDT'].qv*ctx.usdtKrw):null;
+  Object.assign(M,{vrDay,vrSrc,vr1h,obv,krShare});
+  if(vrDay>=2)R.push(`${vrSrc} 거래대금 7일평균 ${vrDay.toFixed(1)}배`);
   if(vr1h>=2.5)R.push(`1시간 거래 ${vr1h.toFixed(1)}배 급증`);
   if(obv>=.25)R.push('OBV 매집 우위');
-  // 차트
+  if(krShare>=.5&&chg>0)R.push(`국내 거래 비중 ${(krShare*100).toFixed(0)}% (업비트 주도)`);
+  // 2) 차트
   const e20=ema(c,20),e50=ema(c,50),rD=rsi(c),mh=macdHist(c),{w:bw,up:upper}=boll(c),hi20=Math.max(...hi.slice(-21,-1));
   const ret7=c.length>8?c[L]/c[L-7]-1:null,rel7=ret7!=null&&ctx.btcRet7!=null?ret7-ctx.btcRet7:null;
   const he20=ema(ch,20),rH=rsi(ch);
@@ -242,16 +266,16 @@ function analyze(m,info,tk,D,H,ob,ctx){
   if(squeezed&&bbBreak)R.push('볼밴 수축 후 돌파');else if(squeezed)R.push('볼밴 수축(폭발 대기)');
   if(brk===1)R.push('20일 신고가');
   if(rel7>=.05)R.push(`BTC 대비 +${(rel7*100).toFixed(0)}%p`);
-  // 수급
-  const obR=ob&&ob.total_ask_size?ob.total_bid_size/ob.total_ask_size:null;M.obR=obR;
-  if(obR>=1.4)R.push(`매수잔량 ${obR.toFixed(1)}배`);
-  // 온체인·파생
+  // 3) 수급: 최근 6시간 시장가 매수 비율(바이낸스 체결)
+  const h6=H.slice(-6),q6=h6.reduce((s,x)=>s+x.qv,0),buy=q6?h6.reduce((s,x)=>s+x.tb,0)/q6:null;
+  M.buy=buy;if(buy>=.56)R.push(`6시간 시장가 매수 ${(buy*100).toFixed(0)}%`);
+  // 4) 온체인·파생
   const fsym=[sym+'USDT','1000'+sym+'USDT'].find(s=>s in ctx.fund),fRate=fsym?ctx.fund[fsym]:null;
-  let rk=null;const sp=ctx.spot[sym+'USDT'];
-  if(sp&&ctx.usdtKrw){const k=p/(sp*ctx.usdtKrw)-1;if(Math.abs(k)<=.3)rk=k-(ctx.btcKimp||0)}
+  let rk=null;const b=ctx.bn[sym+'USDT'];
+  if(b&&ctx.usdtKrw){const k=p/(b.last*ctx.usdtKrw)-1;if(Math.abs(k)<=.3)rk=k-(ctx.btcKimp||0)}
   const cg=ctx.cg[sym],turn=cg&&cg.market_cap?cg.total_volume/cg.market_cap:null;
-  Object.assign(M,{fsym,fRate,rk,turn,oi:null,buy:null});
-  if(fRate!=null&&fRate<0&&chg>0)R.push(`펀딩 음수 숏스퀴즈 여지`);
+  Object.assign(M,{fsym,fRate,rk,turn,oi:null});
+  if(fRate!=null&&fRate<0&&chg>0)R.push('펀딩 음수 숏스퀴즈 여지');
   if(rk!=null&&rk>=0&&rk<=.03&&chg>0)R.push('국내 수요 소폭 우위');
   if(turn>=.25)R.push(`시총회전율 ${(turn*100).toFixed(0)}%`);
   // 매매 참고가
@@ -263,78 +287,82 @@ function analyze(m,info,tk,D,H,ob,ctx){
   if(chg>.5){pen+=20;flags.push('24h +50% 추격위험')}else if(chg>.25){pen+=10;flags.push('24h +25% 추격주의')}
   if(rD>82){pen+=8;flags.push(`RSI ${rD.toFixed(0)} 과열`)}
   if(rk>.08)flags.push(`김프 ${(rk*100).toFixed(0)}% 과열`);
-  return{market:m,sym,name:info.name,price:p,chg,val24:tk.acc_trade_price_24h,R,M,flags,pen,plan,sec:{vol:sVol*100,chart:sChart*100,flow:null,chain:null,macro:null}};
+  return{market:m,sym,name:info.name,price:p,chg,val24:tk.acc_trade_price_24h,R,M,flags,pen,plan,sec:{vol:sVol*100,chart:sChart*100,flow:buy==null?null:lin(buy,.45,.62)*100,chain:null,macro:null}};
 }
-function scoreFC(c){
-  const M=c.M,f=wavg([[lin(M.obR,.7,1.6),.5],[lin(M.buy,.45,.65),.5]]);c.sec.flow=f==null?null:f*100;
-  const oiS=M.oi==null?null:M.oi>.5?.4:lin(M.oi,-.05,.25);
-  const s=wavg([[lin(M.fRate,.0005,0),1],[oiS,1],[kimpS(M.rk),1],[lin(M.turn,.03,.3),.7]]);c.sec.chain=s==null?null:s*100;
-}
+function scoreChain(c){const M=c.M,oiS=M.oi==null?null:M.oi>.5?.4:lin(M.oi,-.05,.25);
+  const s=wavg([[lin(M.fRate,.0005,0),1],[oiS,1],[kimpS(M.rk),1],[lin(M.turn,.03,.3),.7]]);c.sec.chain=s==null?null:s*100}
 function finalize(c,macro){c.sec.macro=macro;const t=wavg(Object.entries(W).map(([k,w])=>[c.sec[k]==null?null:c.sec[k]/100,w]));
   c.score=Math.max(0,Math.min(100,Math.round((t||0)*100-c.pen)));const s=c.score;c.grade=s>=75?'강한 후보':s>=62?'관심':s>=50?'관망':'약세'}
+// 바이낸스 캔들을 원화 기준으로 환산 (가격 비교·손절가 계산용)
+const toKRW=(K,k)=>K.map(x=>({o:x.o*k,h:x.h*k,l:x.l*k,c:x.c*k,v:x.v,qv:x.qv,tb:x.tb}));
 
 /* ───────── 상태·루프 ───────── */
-const ST={coins:[],macro:null,updated:null,scanning:false,next:0,surges:[],signals:LS('rr_sig',[]),log:[]};
-let MARKETS={};const LIVE={},HIST={},SURGE_SEEN={};
+const ST={coins:[],macro:null,updated:null,scanning:false,next:0,surges:[],signals:LS('rr_sig',[]),log:[],diag:null};
+let MARKETS=LS('rr_mk',{});const LIVE={},HIST={},SURGE_SEEN={};
 function log(s){const t=new Date().toTimeString().slice(0,8);ST.log.unshift(`${t} ${s}`);ST.log=ST.log.slice(0,50);const el=$('log');if(el)el.textContent=ST.log.join('\n')}
 function setProg(x){$('prog').style.width=(x*100).toFixed(0)+'%'}
 
+let restTick=0;
 async function tick(){
-  if(!Object.keys(MARKETS).length)MARKETS=await fetchMarkets();
-  const ms=Object.keys(MARKETS).filter(m=>!EXCLUDE.has(m));if(!ms.length)return;
-  const now=Date.now();let newSurge=false;
-  for(const t of await fetchTickers(ms)){
-    const m=t.market,h=HIST[m]||(HIST[m]=[]);h.push([now,t.acc_trade_price,t.trade_price]);if(h.length>80)h.shift();
+  if(!Object.keys(MARKETS).length)return;
+  if(!wsAlive()){if(Date.now()-restTick>30000){restTick=Date.now();await restTickers()}}
+  const now=Date.now();
+  for(const m in TK){if(EXCLUDE.has(m))continue;const t=TK[m];
+    const h=HIST[m]||(HIST[m]=[]);if(!h.length||now-h[h.length-1][0]>=10000){h.push([now,t.acc_trade_price,t.trade_price]);if(h.length>80)h.shift()}
     let old=null;for(const x of h){if(x[0]<=now-300000)old=x;else break}
     const lv={price:t.trade_price,chg:t.signed_change_rate,accel:null,p5:null};
     if(old&&t.acc_trade_price>=old[1]){const a5=t.acc_trade_price_24h/288;lv.accel=a5?(t.acc_trade_price-old[1])/a5:null;lv.p5=t.trade_price/old[2]-1;
       if(lv.accel>=CFG.surgeAccel&&lv.p5>=CFG.surgeP5&&t.acc_trade_price_24h>=CFG.minVal/3&&now-(SURGE_SEEN[m]||0)>600000){
         SURGE_SEEN[m]=now;const info=MARKETS[m]||{};
         ST.surges.unshift({ts:new Date().toTimeString().slice(0,5),market:m,name:info.name||m,accel:lv.accel,p5:lv.p5,price:t.trade_price,flags:info.flags||[]});
-        ST.surges=ST.surges.slice(0,40);newSurge=true;toast(`⚡ ${info.name||m} 5분 +${(lv.p5*100).toFixed(1)}% · 거래 ${lv.accel.toFixed(1)}배`)}}
+        ST.surges=ST.surges.slice(0,40);unseen++;toast(`⚡ ${info.name||m} 5분 +${(lv.p5*100).toFixed(1)}% · 거래 ${lv.accel.toFixed(1)}배`)}}
     LIVE[m]=lv;
   }
-  if(newSurge){unseen++;}
-  render();
 }
 
 async function scan(){
   if(ST.scanning)return;ST.scanning=true;render();const t0=Date.now();log('정밀 스캔 시작');setProg(.02);
   try{
-    MARKETS=await fetchMarkets();
-    if(!Object.keys(MARKETS).length){log('업비트 연결 실패. 네트워크 확인');return}
-    const tks={};(await fetchTickers(Object.keys(MARKETS))).forEach(t=>tks[t.market]=t);
-    const uni=Object.keys(MARKETS).filter(m=>!EXCLUDE.has(m)&&tks[m]&&tks[m].acc_trade_price_24h>=CFG.minVal&&!(CFG.exWarn&&MARKETS[m].warning));
-    const byVal=[...uni].sort((a,b)=>tks[b].acc_trade_price_24h-tks[a].acc_trade_price_24h).slice(0,Math.round(CFG.pool*.5));
-    const byAcc=[...uni].sort((a,b)=>((LIVE[b]||{}).accel||0)-((LIVE[a]||{}).accel||0)).slice(0,Math.round(CFG.pool*.3));
-    const byChg=[...uni].sort((a,b)=>tks[b].signed_change_rate-tks[a].signed_change_rate).slice(0,Math.round(CFG.pool*.25));
-    const pool=[...new Set([...byVal,...byAcc,...byChg])].slice(0,CFG.pool);
-    ST.diag={mk:Object.keys(MARKETS).length,tk:Object.keys(tks).length,uni:uni.length,pool:pool.length,cand:0,err:0};
-    const btcD=await candles('KRW-BTC','days',200);
-    const btcRet7=btcD&&btcD.length>8?btcD[btcD.length-1].trade_price/btcD[btcD.length-8].trade_price-1:null;
+    // 업비트 시세가 모일 때까지 대기 (WS 우선, 최대 40초)
+    const need=Math.min(20,Math.ceil(Object.keys(MARKETS).length*.8)||20);
+    for(let i=0;i<40&&Object.keys(TK).length<need;i++){if(i===8&&!wsAlive())await restTickers();await sleep(1000)}
+    const tks=TK;const D0={mk:Object.keys(MARKETS).length,tk:Object.keys(tks).length};
+    if(D0.tk<need){ST.diag=D0;log('업비트 시세 수신 실패 (WebSocket '+NET.ws+')');return}
+    const [bn,fund,cg]=await Promise.all([bn24(),funding(),cgMarkets()]);setProg(.1);
     const usdtKrw=(tks['KRW-USDT']||{}).trade_price;
-    const [sp,fund,cg,obs]=await Promise.all([spot(),funding(),cgMarkets(),orderbooks(pool)]);
-    const btcKimp=sp.BTCUSDT&&usdtKrw&&tks['KRW-BTC']?tks['KRW-BTC'].trade_price/(sp.BTCUSDT*usdtKrw)-1:null;
-    const ctx={btcRet7,usdtKrw,btcKimp,spot:sp,fund,cg};
+    const uni=Object.keys(MARKETS).filter(m=>!EXCLUDE.has(m)&&tks[m]&&tks[m].acc_trade_price_24h>=CFG.minVal&&!(CFG.exWarn&&MARKETS[m].warning));
+    const onBn=uni.filter(m=>bn[m.split('-')[1]+'USDT']);
+    const acc=m=>(LIVE[m]||{}).accel||0;
+    const byVal=[...onBn].sort((a,b)=>tks[b].acc_trade_price_24h-tks[a].acc_trade_price_24h).slice(0,Math.round(CFG.pool*.5));
+    const byAcc=[...onBn].sort((a,b)=>acc(b)-acc(a)).slice(0,Math.round(CFG.pool*.3));
+    const byChg=[...onBn].sort((a,b)=>tks[b].signed_change_rate-tks[a].signed_change_rate).slice(0,Math.round(CFG.pool*.25));
+    const pool=[...new Set([...byVal,...byAcc,...byChg])].slice(0,CFG.pool);
+    ST.diag=Object.assign(D0,{uni:uni.length,onBn:onBn.length,pool:pool.length,cand:0,err:0,bn:Object.keys(bn).length});
+    const btcK=await klines('BTCUSDT','1d',200);
+    const btcRet7=btcK&&btcK.length>8?btcK[btcK.length-1].c/btcK[btcK.length-8].c-1:null;
+    const btcKimp=bn.BTCUSDT&&usdtKrw&&tks['KRW-BTC']?tks['KRW-BTC'].trade_price/(bn.BTCUSDT.last*usdtKrw)-1:null;
+    const ctx={btcRet7,usdtKrw,btcKimp,bn,fund,cg};
     const coins=[];
-    for(let i=0;i<pool.length;i++){const m=pool[i];setProg(.05+.75*i/pool.length);
-      try{const D=await candles(m,'days',200),H=await candles(m,'minutes/60',200);
-        if(!D||D.length<30||!H||H.length<50){ST.diag.err++;continue}ST.diag.cand++;const c=analyze(m,MARKETS[m],tks[m],D,H,obs[m],ctx);scoreFC(c);coins.push(c)}
-      catch(e){log(`${m} 분석 오류: ${e.message}`)}}
+    for(let i=0;i<pool.length;i++){const m=pool[i],sym=m.split('-')[1];setProg(.12+.7*i/pool.length);
+      try{const [d,h]=await Promise.all([klines(sym+'USDT','1d',200),klines(sym+'USDT','1h',200)]);
+        if(!d||d.length<30||!h||h.length<50){ST.diag.err++;continue}
+        const k=tks[m].trade_price/d[d.length-1].c; // 원화 환산 계수
+        const c=analyze(m,MARKETS[m],tks[m],toKRW(d,k),toKRW(h,k),ctx);scoreChain(c);coins.push(c);ST.diag.cand++}
+      catch(e){ST.diag.err++;log(`${m} 분석 오류: ${e.message}`)}}
     const rels=coins.map(c=>c.M.rel7).filter(x=>x!=null);const breadth=rels.length?rels.filter(r=>r>0).length/rels.length:null;
+    const btcD=btcK?btcK.map(x=>({trade_price:x.c})):null;
     const macro=await computeMacro(btcD,breadth,usdtKrw);
     coins.forEach(c=>finalize(c,macro.score));coins.sort((a,b)=>b.score-a.score);
     const top=coins.slice(0,CFG.top);
-    for(let i=0;i<top.length;i++){const c=top[i];setProg(.8+.2*i/top.length);
-      c.M.buy=await buyRatio(c.market);if(c.M.fsym)c.M.oi=await oiChange(c.M.fsym);scoreFC(c);finalize(c,macro.score);
-      if(c.M.buy>=.58)c.R.push(`체결 매수 ${(c.M.buy*100).toFixed(0)}%`);
+    for(let i=0;i<top.length;i++){const c=top[i];setProg(.85+.15*i/top.length);
+      if(c.M.fsym)c.M.oi=await oiChange(c.M.fsym);scoreChain(c);finalize(c,macro.score);
       if(c.M.oi!=null&&c.M.oi>=.05&&c.M.oi<=.5&&c.chg>0)c.R.push(`OI +${(c.M.oi*100).toFixed(0)}% 유입`);
       if(c.M.oi>.5)c.flags.push(`OI +${(c.M.oi*100).toFixed(0)}% 레버리지 과열`)}
     top.sort((a,b)=>b.score-a.score);
-    // 신호 기록
+    queueUpbitDaily(top.slice(0,12).map(c=>c.market)); // 다음 스캔부터 국내 거래대금 기준 반영
     const now=Date.now();let fresh=[];
-    for(const c of top)if(c.score>=CFG.sigScore&&!ST.signals.some(s=>s.market===c.market&&now-s.t<6*3600e3)){
-      fresh.push({t:now,market:c.market,name:c.name,score:c.score,price:c.price,why:c.R.slice(0,4).join(', ')})}
+    for(const c of top)if(c.score>=CFG.sigScore&&!ST.signals.some(s=>s.market===c.market&&now-s.t<6*3600e3))
+      fresh.push({t:now,market:c.market,name:c.name,score:c.score,price:c.price,why:c.R.slice(0,4).join(', ')});
     if(fresh.length){ST.signals=[...fresh,...ST.signals].slice(0,100);SV('rr_sig',ST.signals);toast(`📈 새 신호: ${fresh.map(s=>s.name+' '+s.score).join(', ')}`)}
     Object.assign(ST,{coins:top,macro,updated:new Date()});
     log(`스캔 완료 ${coins.length}개 · ${((Date.now()-t0)/1000).toFixed(0)}초 · 시장 ${macro.score}점`);
@@ -356,11 +384,11 @@ let minScore=62,hideFlag=false,view='coins',unseen=0;const open=new Set();
 
 function renderCoins(){
   const el=$('coins');
-  if(!ST.coins.length){if(!ST.scanning&&ST.updated){const d=ST.diag||{};el.innerHTML=`<div class="empty">분석 결과가 없습니다.<br><span class="num" style="font-size:12px">진단: 마켓 ${(d.mk==null?'-':d.mk)} · 시세 ${(d.tk==null?'-':d.tk)} · 대상 ${(d.uni==null?'-':d.uni)} · 분석 ${(d.cand||0)}/${(d.pool||0)}<br>${esc(NET.lastErr||'')}<br>${esc(ST.log.slice(0,4).join(' / '))}</span><br>시장 탭 ▸ "지금 다시 스캔"을 눌러 보세요.</div>`}return}
+  if(!ST.coins.length){if(!ST.scanning&&ST.updated){const d=ST.diag||{};el.innerHTML=`<div class="empty">분석 결과가 없습니다.<br><span class="num" style="font-size:12px">진단: 마켓 ${(d.mk==null?'-':d.mk)} · 시세 ${(d.tk==null?'-':d.tk)} · 대상 ${(d.uni==null?'-':d.uni)} · 바이낸스 상장 ${(d.onBn==null?'-':d.onBn)} · 분석 ${(d.cand||0)}/${(d.pool||0)} · 실시간 ${esc(NET.ws)}<br>${esc(NET.lastErr||'')}<br>${esc(ST.log.slice(0,4).join(' / '))}</span><br>시장 탭 ▸ "지금 다시 스캔"을 눌러 보세요.</div>`}return}
   const list=ST.coins.filter(c=>c.score>=minScore&&!(hideFlag&&c.flags.length));
   if(!list.length){el.innerHTML='<div class="empty">조건에 맞는 후보가 없습니다.<br>필터를 "전체"로 바꿔 보세요.</div>';return}
   el.innerHTML=list.map((c,i)=>{const lv=LIVE[c.market]||{},p=lv.price!=null?lv.price:c.price,ch=lv.chg!=null?lv.chg:c.chg,M=c.M,pl=c.plan;
-    const kv=[M.rsiD!=null&&`RSI ${M.rsiD.toFixed(0)}`,M.vrDay!=null&&`거래 ${M.vrDay.toFixed(1)}배`,M.fRate!=null&&`펀딩 ${(M.fRate*100).toFixed(3)}%`,M.oi!=null&&`OI ${pct(M.oi,0)}`,M.rk!=null&&`상대김프 ${pct(M.rk)}`,M.buy!=null&&`체결매수 ${(M.buy*100).toFixed(0)}%`,lv.accel!=null&&`5분가속 ${lv.accel.toFixed(1)}배`].filter(Boolean);
+    const kv=[M.rsiD!=null&&`RSI ${M.rsiD.toFixed(0)}`,M.vrDay!=null&&`${M.vrSrc} 거래 ${M.vrDay.toFixed(1)}배`,M.fRate!=null&&`펀딩 ${(M.fRate*100).toFixed(3)}%`,M.oi!=null&&`OI ${pct(M.oi,0)}`,M.rk!=null&&`상대김프 ${pct(M.rk)}`,M.buy!=null&&`6h 매수 ${(M.buy*100).toFixed(0)}%`,M.krShare!=null&&`국내비중 ${(M.krShare*100).toFixed(0)}%`,lv.accel!=null&&`5분가속 ${lv.accel.toFixed(1)}배`].filter(Boolean);
     return `<div class="card${open.has(c.market)?' open':''}" data-m="${esc(c.market)}">
      <div class="ctop"><div><div class="cname">${i+1}. ${esc(c.name)} <span class="mute" style="font-size:12px;font-weight:400">${esc(c.sym)}</span></div>
        <div class="num" style="font-size:13px">${krw(p)}원 <span class="${cls(ch)}">${pct(ch)}</span> <span class="mute">· ${eok(c.val24)}</span></div></div>
@@ -396,7 +424,7 @@ function renderSig(){
 function renderMeta(){
   const u=ST.updated,er=$('err');
   if(NET.fail&&!ST.coins.length){er.style.display='block';er.textContent=`연결 문제: ${NET.lastErr} · 성공 ${NET.ok}건 / 실패 ${NET.fail}건`}else er.style.display='none';
-  $('meta').textContent=ST.scanning?(u?'정밀 스캔 중… (이전 결과 표시)':'첫 정밀 스캔 중… 약 20~40초'):u?`스캔 ${u.toTimeString().slice(0,5)} · 다음 ${Math.max(0,Math.round((ST.next-Date.now())/1000))}초 후 · 시세 15초 갱신`:(NET.ok?'업비트 시세 수신 중…':'업비트 연결 중…');
+  $('meta').textContent=ST.scanning?(u?'정밀 스캔 중… (이전 결과 표시)':'첫 정밀 스캔 중… 약 20~40초'):u?`스캔 ${u.toTimeString().slice(0,5)} · 다음 ${Math.max(0,Math.round((ST.next-Date.now())/1000))}초 후 · 실시간 ${NET.ws}`:`업비트 연결 중… (실시간 ${NET.ws})`;
   $('rescan').disabled=ST.scanning;
 }
 function render(){renderMeta();renderCoins();renderMacro();renderSurge();renderSig()}
@@ -422,12 +450,16 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!ST.scann
 
 /* ───────── 시작 ───────── */
 (async()=>{
-  log('시작 v1.3');renderMeta();
-  setInterval(renderMeta,1000);
-  try{await tick()}catch(e){log('시세 오류: '+e.message)}
+  log('시작 v2.0');renderMeta();setInterval(renderMeta,1000);
+  if(Object.keys(MARKETS).length)connectWS();           // 저장된 마켓 목록으로 바로 실시간 연결
+  const mk=await fetchMarkets();
+  if(mk&&Object.keys(mk).length){MARKETS=mk;SV('rr_mk',mk);if(!wsAlive())connectWS()}
+  else if(!Object.keys(MARKETS).length)log('업비트 마켓 목록을 못 받았습니다');
   scan();
-  setInterval(()=>{if(!document.hidden)tick().catch(e=>log('시세 오류: '+e.message))},15000);
+  setInterval(()=>{if(!document.hidden)tick().then(()=>{renderSurge();if(view==='coins'&&!open.size)renderCoins()}).catch(e=>log('시세 오류: '+e.message))},10000);
   setInterval(()=>{if(!document.hidden&&!ST.scanning&&Date.now()>=ST.next)scan()},5000);
+  setInterval(()=>{if(!document.hidden&&!wsAlive()&&NET.ws!=='연결 중')connectWS()},45000);
+  setInterval(async()=>{const m=await fetchMarkets();if(m&&Object.keys(m).length){MARKETS=m;SV('rr_mk',m)}},3600e3);
 })();
 }
 </script>
