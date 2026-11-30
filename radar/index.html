@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b1016">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<title>상승 레이더</title>
+<title>상승 레이더 v1.1</title>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
 <style>
 :root{--bg:#0b1016;--panel:#121a23;--line:#1f2a36;--ink:#e6edf3;--mute:#8b9aab;--up:#ef4b5f;--down:#3b82f6;--acc:#f5c542}
@@ -55,8 +55,8 @@ nav .badge{position:absolute;top:6px;left:58%;background:var(--up);color:#fff;fo
 label.set{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-top:1px solid var(--line);font-size:14px}
 select{background:#0f161e;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;font:16px inherit}
 input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
-.toast{position:fixed;left:12px;right:12px;bottom:calc(70px + env(safe-area-inset-bottom));background:#2a1a10;border:1px solid var(--acc);border-radius:10px;padding:12px;font-size:14px;z-index:9;transform:translateY(150%);transition:transform .3s}
-.toast.on{transform:none}
+.toast{position:fixed;left:12px;right:12px;bottom:calc(70px + env(safe-area-inset-bottom));background:#2a1a10;border:1px solid var(--acc);border-radius:10px;padding:12px;font-size:14px;z-index:9;transform:translateY(calc(100% + 140px));visibility:hidden;transition:transform .3s,visibility .3s}
+.toast.on{transform:none;visibility:visible}
 .log{font:11px/1.5 "IBM Plex Mono",monospace;color:var(--mute);white-space:pre-wrap;max-height:200px;overflow:auto}
 h2{font-size:14px;color:var(--mute);margin:16px 2px 8px;font-weight:600}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -66,6 +66,7 @@ h2{font-size:14px;color:var(--mute);margin:16px 2px 8px;font-weight:600}
 <header>
   <div class="hrow"><h1>업비트 상승 레이더</h1><span class="chip" id="regimeChip">시장 –</span></div>
   <div class="meta" id="meta">시작 중…</div>
+  <div class="meta" id="err" style="color:#ff8a98;display:none"></div>
   <div class="prog"><i id="prog"></i></div>
 </header>
 
@@ -116,6 +117,7 @@ h2{font-size:14px;color:var(--mute);margin:16px 2px 8px;font-weight:600}
 <div class="toast" id="toast"></div>
 
 <script>
+window.onerror=function(m,s,l){var e=document.getElementById('err');if(e){e.style.display='block';e.textContent='스크립트 오류: '+m+' (줄 '+l+')'}};
 {
 /* ───────── 설정 ───────── */
 const LS=(k,d)=>{try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}};
@@ -141,15 +143,26 @@ const avg=a=>a.reduce((s,x)=>s+x,0)/a.length;
 
 /* ───────── 네트워크 ───────── */
 let upLast=0;
-async function getJSON(url,tries=3){
-  let last;
-  for(let i=0;i<tries;i++){
-    const ac=new AbortController(),t=setTimeout(()=>ac.abort(),10000);
-    try{const r=await fetch(url,{signal:ac.signal});clearTimeout(t);
-      if(r.status===429){await sleep(1000*(i+1));last='429';continue}
-      if(!r.ok)throw new Error(r.status);return await r.json()}
-    catch(e){clearTimeout(t);last=e.message||e;await sleep(400*(i+1))}
+const PROXIES=[u=>'https://corsproxy.io/?url='+encodeURIComponent(u),u=>'https://api.codetabs.com/v1/proxy?quest='+encodeURIComponent(u)];
+const ROUTE={}; // host → -1 직접, 0.. 프록시 번호
+const NET={ok:0,fail:0,lastErr:''};
+async function once(url,ms){const ac=new AbortController(),t=setTimeout(()=>ac.abort(),ms);
+  try{const r=await fetch(url,{signal:ac.signal,cache:'no-store'});clearTimeout(t);if(r.status===429)return{retry:true};if(!r.ok)return{err:'HTTP '+r.status};return{data:await r.json()}}
+  catch(e){clearTimeout(t);return{err:e.name==='AbortError'?'시간초과':(e.message||'연결 차단')}}}
+async function getJSON(url,tries=2){
+  const host=url.split('/')[2];let last='';
+  const routes=ROUTE[host]!=null?[ROUTE[host]]:[-1,0,1];
+  for(const rt of routes){
+    for(let i=0;i<tries;i++){
+      const u=rt<0?url:PROXIES[rt](url);
+      const r=await once(u,rt<0?8000:15000);
+      if(r.data!==undefined){if(ROUTE[host]==null){ROUTE[host]=rt;if(rt>=0)log(host+' 직접 연결 불가 → 우회 경로 사용')}NET.ok++;return r.data}
+      if(r.retry){await sleep(1000*(i+1));continue}
+      last=r.err;await sleep(300*(i+1));
+    }
   }
+  if(ROUTE[host]!=null&&routes.length===1)delete ROUTE[host];
+  NET.fail++;NET.lastErr=host+': '+last;
   log(`요청 실패 ${url.split('?')[0].replace(/^https:\/\//,'')} (${last})`);return null;
 }
 async function up(path,params={}){ // 업비트 초당 10회 제한 → 8회
@@ -330,7 +343,7 @@ async function scan(){
 
 /* ───────── 화면 ───────── */
 const $=id=>document.getElementById(id);
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const krw=p=>p==null?'–':p>=100?Math.round(p).toLocaleString('ko-KR'):p>=1?p.toLocaleString('ko-KR',{maximumFractionDigits:2}):p.toLocaleString('ko-KR',{maximumFractionDigits:4});
 const pct=(x,d=1)=>x==null||!isFinite(x)?'–':(x>=0?'+':'')+(x*100).toFixed(d)+'%';
 const cls=x=>x==null?'mute':x>=0?'up':'down';
@@ -345,7 +358,7 @@ function renderCoins(){
   if(!ST.coins.length){if(!ST.scanning&&ST.updated)el.innerHTML='<div class="empty">분석 결과가 없습니다. 네트워크를 확인하고 다시 스캔하세요.</div>';return}
   const list=ST.coins.filter(c=>c.score>=minScore&&!(hideFlag&&c.flags.length));
   if(!list.length){el.innerHTML='<div class="empty">조건에 맞는 후보가 없습니다.<br>필터를 "전체"로 바꿔 보세요.</div>';return}
-  el.innerHTML=list.map((c,i)=>{const lv=LIVE[c.market]||{},p=lv.price??c.price,ch=lv.chg??c.chg,M=c.M,pl=c.plan;
+  el.innerHTML=list.map((c,i)=>{const lv=LIVE[c.market]||{},p=lv.price!=null?lv.price:c.price,ch=lv.chg!=null?lv.chg:c.chg,M=c.M,pl=c.plan;
     const kv=[M.rsiD!=null&&`RSI ${M.rsiD.toFixed(0)}`,M.vrDay!=null&&`거래 ${M.vrDay.toFixed(1)}배`,M.fRate!=null&&`펀딩 ${(M.fRate*100).toFixed(3)}%`,M.oi!=null&&`OI ${pct(M.oi,0)}`,M.rk!=null&&`상대김프 ${pct(M.rk)}`,M.buy!=null&&`체결매수 ${(M.buy*100).toFixed(0)}%`,lv.accel!=null&&`5분가속 ${lv.accel.toFixed(1)}배`].filter(Boolean);
     return `<div class="card${open.has(c.market)?' open':''}" data-m="${esc(c.market)}">
      <div class="ctop"><div><div class="cname">${i+1}. ${esc(c.name)} <span class="mute" style="font-size:12px;font-weight:400">${esc(c.sym)}</span></div>
@@ -380,8 +393,9 @@ function renderSig(){
   $('signals').innerHTML=(rets.length?`<div class="row"><div><b>현재 기준 성과</b><small>${rets.length}건 · 플러스 ${win}건</small></div><div class="num ${cls(avg(rets))}">평균 ${pct(avg(rets))}</div></div>`:'')+rows;
 }
 function renderMeta(){
-  const u=ST.updated;
-  $('meta').textContent=ST.scanning?(u?'정밀 스캔 중… (이전 결과 표시)':'첫 정밀 스캔 중… 약 20~40초'):u?`스캔 ${u.toTimeString().slice(0,5)} · 다음 ${Math.max(0,Math.round((ST.next-Date.now())/1000))}초 후 · 시세 15초 갱신`:'시작 중…';
+  const u=ST.updated,er=$('err');
+  if(NET.fail&&!ST.coins.length){er.style.display='block';er.textContent=`연결 문제: ${NET.lastErr} · 성공 ${NET.ok}건 / 실패 ${NET.fail}건`}else er.style.display='none';
+  $('meta').textContent=ST.scanning?(u?'정밀 스캔 중… (이전 결과 표시)':'첫 정밀 스캔 중… 약 20~40초'):u?`스캔 ${u.toTimeString().slice(0,5)} · 다음 ${Math.max(0,Math.round((ST.next-Date.now())/1000))}초 후 · 시세 15초 갱신`:(NET.ok?'업비트 시세 수신 중…':'업비트 연결 중…');
   $('rescan').disabled=ST.scanning;
 }
 function render(){renderMeta();renderCoins();renderMacro();renderSurge();renderSig()}
@@ -407,12 +421,12 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!ST.scann
 
 /* ───────── 시작 ───────── */
 (async()=>{
-  log('시작');
+  log('시작 v1.1');renderMeta();
+  setInterval(renderMeta,1000);
   try{await tick()}catch(e){log('시세 오류: '+e.message)}
   scan();
   setInterval(()=>{if(!document.hidden)tick().catch(e=>log('시세 오류: '+e.message))},15000);
   setInterval(()=>{if(!document.hidden&&!ST.scanning&&Date.now()>=ST.next)scan()},5000);
-  setInterval(renderMeta,1000);
 })();
 }
 </script>
