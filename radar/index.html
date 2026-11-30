@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b1016">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<title>상승 레이더 v1.2</title>
+<title>상승 레이더 v1.3</title>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
 <style>
 :root{--bg:#0b1016;--panel:#121a23;--line:#1f2a36;--ink:#e6edf3;--mute:#8b9aab;--up:#ef4b5f;--down:#3b82f6;--acc:#f5c542}
@@ -145,9 +145,9 @@ const avg=a=>a.reduce((s,x)=>s+x,0)/a.length;
 let upLast=0;
 const PROXIES=[u=>'https://corsproxy.io/?url='+encodeURIComponent(u),u=>'https://api.codetabs.com/v1/proxy?quest='+encodeURIComponent(u)];
 const ROUTE={}; // host → -1 직접, 0.. 프록시 번호
-const NET={ok:0,fail:0,lastErr:''};
+const NET={ok:0,fail:0,lastErr:'',limited:0,rl:0};
 async function once(url,ms){const ac=new AbortController(),t=setTimeout(()=>ac.abort(),ms);
-  try{const r=await fetch(url,{signal:ac.signal,cache:'no-store'});clearTimeout(t);if(r.status===429)return{retry:true};if(!r.ok)return{err:'HTTP '+r.status};return{data:await r.json()}}
+  try{const r=await fetch(url,{signal:ac.signal,cache:'no-store'});clearTimeout(t);if(r.status===429||r.status===418)return{retry:true,code:r.status};if(!r.ok)return{err:'HTTP '+r.status};return{data:await r.json()}}
   catch(e){clearTimeout(t);return{err:e.name==='AbortError'?'시간초과':(e.message||'연결 차단')}}}
 async function getJSON(url,tries=2){
   const host=url.split('/')[2];let last='';
@@ -156,8 +156,8 @@ async function getJSON(url,tries=2){
     for(let i=0;i<tries;i++){
       const u=rt<0?url:PROXIES[rt](url);
       const r=await once(u,rt<0?8000:15000);
-      if(r.data!==undefined){if(ROUTE[host]==null){ROUTE[host]=rt;if(rt>=0)log(host+' 직접 연결 불가 → 우회 경로 사용')}NET.ok++;return r.data}
-      if(r.retry){await sleep(1000*(i+1));continue}
+      if(r.data!==undefined){if(ROUTE[host]==null){ROUTE[host]=rt;if(rt>=0)log(host+' 직접 연결 불가 → 우회 경로 사용')}NET.ok++;NET.rl=0;return r.data}
+      if(r.retry){last=(r.code===418?'418 일시 차단':'429 요청 과다')+' – 잠시 후 재시도';NET.limited=Date.now();await sleep(r.code===418?8000:1500*(i+1)**2);if(i===tries-1&&rt<0)i--;if(Date.now()-NET.limited>0&&++NET.rl>6){NET.rl=0;break}continue}
       last=r.err;await sleep(300*(i+1));
     }
   }
@@ -166,7 +166,7 @@ async function getJSON(url,tries=2){
   log(`요청 실패 ${url.split('?')[0].replace(/^https:\/\//,'')} (${last})`);return null;
 }
 async function up(path,params={}){ // 업비트 초당 10회 제한 → 8회
-  const wait=upLast+125-Date.now();upLast=Math.max(Date.now(),upLast+125);if(wait>0)await sleep(wait);
+  const G=Date.now()-NET.limited<60000?400:180;const wait=upLast+G-Date.now();upLast=Math.max(Date.now(),upLast+G);if(wait>0)await sleep(wait);
   return getJSON(UPBIT+path+'?'+new URLSearchParams(params));
 }
 const CACHE={};
@@ -422,7 +422,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!ST.scann
 
 /* ───────── 시작 ───────── */
 (async()=>{
-  log('시작 v1.2');renderMeta();
+  log('시작 v1.3');renderMeta();
   setInterval(renderMeta,1000);
   try{await tick()}catch(e){log('시세 오류: '+e.message)}
   scan();
