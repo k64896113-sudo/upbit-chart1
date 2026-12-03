@@ -87,7 +87,7 @@ details p,details li{font-size:14px;color:var(--mute)}
 <div id="chart"></div>
 <div id="sub"></div>
 <div class="legend">
-  <span style="--c:#f0a830">EMA20</span><span style="--c:#8e6bd8">EMA50</span><span style="--c:#7a8494">EMA200</span>
+  <span style="--c:#f0a830">EMA20</span><span style="--c:#8e6bd8">EMA50</span><span style="--c:#7a8494" id="lgL">EMA200</span>
   <span style="--c:var(--up)">슈퍼트렌드(상승)</span><span style="--c:var(--dn)">슈퍼트렌드(하락)</span><span style="--c:var(--acc)">아래: 종합점수 (+50 매수선 · −30 매도선)</span>
 </div>
 <div class="err" id="err"></div>
@@ -131,7 +131,7 @@ const ema=(s,p)=>smooth(s,p,2/(p+1)), rma=(s,p)=>smooth(s,p,1/p);
 function sma(s,p){const o=new Array(s.length).fill(null);let sum=0;for(let i=0;i<s.length;i++){sum+=s[i];if(i>=p)sum-=s[i-p];if(i>=p-1)o[i]=sum/p}return o}
 function indicators(B){
   const n=B.length,c=B.map(b=>b.c),h=B.map(b=>b.h),l=B.map(b=>b.l),v=B.map(b=>b.v);
-  const e20=ema(c,20),e50=ema(c,50),e200=ema(c,200);
+  const L=n>=260?200:100,e20=ema(c,20),e50=ema(c,50),e200=ema(c,L);
   const g=[null],ls=[null];for(let i=1;i<n;i++){const d=c[i]-c[i-1];g.push(Math.max(d,0));ls.push(Math.max(-d,0))}
   const ag=rma(g,14),al=rma(ls,14),rsi=ag.map((x,i)=>x==null||al[i]==null?null:al[i]===0?100:100-100/(1+x/al[i]));
   const tr=[null];for(let i=1;i<n;i++)tr.push(Math.max(h[i]-l[i],Math.abs(h[i]-c[i-1]),Math.abs(l[i]-c[i-1])));
@@ -148,15 +148,15 @@ function indicators(B){
     if(fu==null){fu=ub;fl=lb;dir[i]=1;stl[i]=fl;continue}
     const nfu=(ub<fu||c[i-1]>fu)?ub:fu,nfl=(lb>fl||c[i-1]<fl)?lb:fl;
     const pd=dir[i-1]??1;dir[i]=pd===1?(c[i]<nfl?-1:1):(c[i]>nfu?1:-1);fu=nfu;fl=nfl;stl[i]=dir[i]===1?fl:fu}
-  return {c,h,l,v,o:B.map(b=>b.o),e20,e50,e200,rsi,atr,adx,pdi,mdi,macd,hist,vavg,dir,stl}}
+  return {L,c,h,l,v,o:B.map(b=>b.o),e20,e50,e200,rsi,atr,adx,pdi,mdi,macd,hist,vavg,dir,stl}}
 function scoreAt(I,i){
   const need=[I.e200[i],I.e50[i],I.e20[i],I.e20[i-1],I.rsi[i],I.adx[i],I.hist[i],I.hist[i-1],I.dir[i],I.vavg[i]];
   if(i<1||need.some(x=>x==null))return null;
   let bull=0,bear=0;const it=[];
   const add=(name,w,cond)=>{if(cond===true)bull+=w;else if(cond===false)bear+=w;it.push({name,w,ok:cond})};
   const c=I.c[i];
-  add('200EMA 위',15,c>I.e200[i]);
-  add('50EMA > 200EMA',10,I.e50[i]>I.e200[i]);
+  add(I.L+'EMA 위',15,c>I.e200[i]);
+  add('50EMA > '+I.L+'EMA',10,I.e50[i]>I.e200[i]);
   const up20=c>I.e20[i]&&I.e20[i]>I.e20[i-1],dn20=c<I.e20[i]&&I.e20[i]<I.e20[i-1];add('20EMA 위 · 상승',5,up20?true:dn20?false:null);
   add('슈퍼트렌드 상승',15,I.dir[i]===1);
   add('MACD 히스토그램 +',10,I.hist[i]>0);
@@ -210,8 +210,9 @@ async function get(url){for(let t=0;t<5;t++){await slot();const ac=new AbortCont
   if(r.status===429||r.status===418){const w=1000*(t+1);upNext=Date.now()+w;if($('vt').textContent.startsWith('불러오는'))$('vs').textContent=`업비트 요청 한도 — ${w/1000}초 대기 후 재요청 (${t+1}/5)`;await sleep(w);continue}
   if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
   throw new RateErr('업비트 요청 한도 초과')}
-async function candles(m,tf,pages){let all=[],to='';
-  for(let p=0;p<pages;p++){let d;try{d=await get(`${API}/candles/${TFP[tf]}?market=${m}&count=200${to?'&to='+encodeURIComponent(to):''}`)}catch(e){if(p===0)throw e;break}
+let pageErr='';
+async function candles(m,tf,pages){let all=[],to='';pageErr='';
+  for(let p=0;p<pages;p++){let d;try{d=await get(`${API}/candles/${TFP[tf]}?market=${m}&count=200${to?'&to='+encodeURIComponent(to):''}`)}catch(e){if(p===0)throw e;pageErr=e.message;break}
     if(!d.length)break;all=all.concat(d);to=d[d.length-1].candle_date_time_utc+'Z';if(d.length<200)break}
   const seen=new Set(),out=[];
   for(const x of all.reverse()){const t=Date.parse(x.candle_date_time_utc+'Z')/1000+9*3600;if(seen.has(t))continue;seen.add(t);
@@ -250,7 +251,7 @@ function draw(R,keepView){
   cS.setData(bars.map(b=>({time:b.t,open:b.o,high:b.h,low:b.l,close:b.c})));
   vS.setData(bars.map(b=>({time:b.t,value:b.v,color:b.c>=b.o?'rgba(210,79,69,.35)':'rgba(23,99,182,.35)'})));
   const L=(arr,ok=()=>true)=>T.map((t,i)=>arr[i]!=null&&ok(i)?{time:t,value:arr[i]}:{time:t});
-  e20S.setData(L(I.e20));e50S.setData(L(I.e50));e200S.setData(L(I.e200));
+  $('lgL').textContent='EMA'+I.L;e20S.setData(L(I.e20));e50S.setData(L(I.e50));e200S.setData(L(I.e200));
   stU.setData(L(I.stl,i=>I.dir[i]===1));stD.setData(L(I.stl,i=>I.dir[i]===-1));
   scS.setData(T.map((t,i)=>R.score[i]==null?{time:t}:{time:t,value:R.score[i],color:R.score[i]>=50?UP:R.score[i]<=-30?DN:R.score[i]>=0?'rgba(210,79,69,.4)':'rgba(23,99,182,.4)'}));
   cS.setMarkers(R.marks.map(m=>m.type==='B'?{time:T[m.i],position:'belowBar',color:UP,shape:'arrowUp',text:'매수'}
@@ -299,10 +300,10 @@ async function load(keep){
     if(keep&&bars.length){const fresh=await candles(m0,tf0,1);const m=new Map(bars.map(b=>[b.t,b]));fresh.forEach(b=>m.set(b.t,b));nb=[...m.values()].sort((a,b)=>a.t-b.t).slice(-1000)}
     else{$('vd').className='verdict';$('vt').textContent='불러오는 중…';$('vs').textContent=`${names[m0]||m0} 시세를 받는 중입니다`;nb=await candles(m0,tf0,3)}
     if(my!==seq)return;
-    if(nb.length<230)throw new Error(`봉이 ${nb.length}개뿐입니다(최소 230개 필요). 신규 상장 종목은 더 짧은 봉을 골라 보세요`);
+    if(nb.length<130)throw new Error(`봉이 ${nb.length}개뿐입니다(최소 130개 필요). 신규 상장 종목은 더 짧은 봉을 골라 보세요`);const pe=pageErr;
     bars=nb;const R=run(bars);let tick=null;try{tick=(await get(`${API}/ticker?markets=${m0}`))[0]}catch(e){}
     if(my!==seq)return;
-    draw(R,keep);panel(R,tick);
+    draw(R,keep);panel(R,tick);if(!keep&&R.I.L<200)$('vs').textContent+=` · 과거 시세 ${bars.length}봉만 받아 200EMA 대신 100EMA 사용${pe?' ('+pe+')':''}`;
   }catch(e){if(my===seq&&!keep){if(e instanceof RateErr){let n=20;fail(`업비트 요청 한도 초과 — ${n}초 후 자동 재시도`);
       const iv=setInterval(()=>{if(my!==seq){clearInterval(iv);return}n--;if(n<=0){clearInterval(iv);load(false)}else fail(`업비트 요청 한도 초과 — ${n}초 후 자동 재시도`)},1000)}else fail(e.message)}}
   finally{if(my===seq)busy=false}}
@@ -332,7 +333,7 @@ $('run').addEventListener('click',async()=>{
   $('run').disabled=true;const rows=[];let tk={};
   try{(await get(`${API}/ticker?markets=${list.join(',')}`)).forEach(x=>tk[x.market]=x)}catch(e){}
   for(let k=0;k<list.length;k++){const m=list[k];$('prog').textContent=`${k+1}/${list.length} ${names[m]||m}`;
-    try{const B=await candles(m,tf,2);if(B.length<230)continue;const R=run(B);const lm=R.marks[R.marks.length-1];
+    try{const B=await candles(m,tf,2);if(B.length<130)continue;const R=run(B);const lm=R.marks[R.marks.length-1];
       rows.push({m,R,lm,ago:lm?R.last-lm.i:null,s:R.now?R.now.s:null,p:B[B.length-1].c,ch:tk[m]?.signed_change_rate})}catch(e){}
   }
   const rank=r=>r.lm&&r.lm.type==='B'&&r.ago<=3?3:r.R.pos?2:r.lm&&r.lm.type==='S'&&r.ago<=3?0:1;
