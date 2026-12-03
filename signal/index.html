@@ -202,11 +202,17 @@ const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e)
 let market=store.get('sig_m','KRW-BTC'),tf=store.get('sig_tf','60'),bars=[],names={},timer=null,busy=false;
 const fmt=p=>p==null?'-':p>=100?Math.round(p).toLocaleString('ko-KR'):p>=1?p.toLocaleString('ko-KR',{maximumFractionDigits:2}):p.toPrecision(4);
 const pct=x=>x==null?'-':(x>=0?'+':'')+(x*100).toFixed(2)+'%';
-async function get(url){for(let t=0;t<4;t++){const ac=new AbortController(),to=setTimeout(()=>ac.abort(),10000);let r;
-  try{r=await fetch(url,{signal:ac.signal})}catch(e){clearTimeout(to);if(t<3){await sleep(800);continue}throw new Error(e.name==='AbortError'?'응답 시간 초과':'네트워크 오류')}clearTimeout(to);if(r.status===429){await sleep(700*(t+1));continue}if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}throw new Error('요청 한도 초과 — 잠시 후 다시')}
+let upNext=0;
+async function slot(){const w=upNext-Date.now();upNext=Math.max(Date.now(),upNext)+250;if(w>0)await sleep(w)} // 초당 4회 이하
+class RateErr extends Error{}
+async function get(url){for(let t=0;t<5;t++){await slot();const ac=new AbortController(),to=setTimeout(()=>ac.abort(),10000);let r;
+  try{r=await fetch(url,{signal:ac.signal})}catch(e){clearTimeout(to);if(t<4){await sleep(1000);continue}throw new Error(e.name==='AbortError'?'응답 시간 초과':'네트워크 오류')}clearTimeout(to);
+  if(r.status===429||r.status===418){const w=1000*(t+1);upNext=Date.now()+w;if($('vt').textContent.startsWith('불러오는'))$('vs').textContent=`업비트 요청 한도 — ${w/1000}초 대기 후 재요청 (${t+1}/5)`;await sleep(w);continue}
+  if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
+  throw new RateErr('업비트 요청 한도 초과')}
 async function candles(m,tf,pages){let all=[],to='';
   for(let p=0;p<pages;p++){let d;try{d=await get(`${API}/candles/${TFP[tf]}?market=${m}&count=200${to?'&to='+encodeURIComponent(to):''}`)}catch(e){if(p===0)throw e;break}
-    if(!d.length)break;all=all.concat(d);to=d[d.length-1].candle_date_time_utc+'Z';if(d.length<200)break;await sleep(120)}
+    if(!d.length)break;all=all.concat(d);to=d[d.length-1].candle_date_time_utc+'Z';if(d.length<200)break}
   const seen=new Set(),out=[];
   for(const x of all.reverse()){const t=Date.parse(x.candle_date_time_utc+'Z')/1000+9*3600;if(seen.has(t))continue;seen.add(t);
     out.push({t,o:x.opening_price,h:x.high_price,l:x.low_price,c:x.trade_price,v:x.candle_acc_trade_volume})}
@@ -291,25 +297,26 @@ async function load(keep){
   try{
     let nb;
     if(keep&&bars.length){const fresh=await candles(m0,tf0,1);const m=new Map(bars.map(b=>[b.t,b]));fresh.forEach(b=>m.set(b.t,b));nb=[...m.values()].sort((a,b)=>a.t-b.t).slice(-1000)}
-    else{$('vd').className='verdict';$('vt').textContent='불러오는 중…';$('vs').textContent=`${names[m0]||m0} 시세를 받는 중입니다`;nb=await candles(m0,tf0,5)}
+    else{$('vd').className='verdict';$('vt').textContent='불러오는 중…';$('vs').textContent=`${names[m0]||m0} 시세를 받는 중입니다`;nb=await candles(m0,tf0,3)}
     if(my!==seq)return;
     if(nb.length<230)throw new Error(`봉이 ${nb.length}개뿐입니다(최소 230개 필요). 신규 상장 종목은 더 짧은 봉을 골라 보세요`);
     bars=nb;const R=run(bars);let tick=null;try{tick=(await get(`${API}/ticker?markets=${m0}`))[0]}catch(e){}
     if(my!==seq)return;
     draw(R,keep);panel(R,tick);
-  }catch(e){if(my===seq&&!keep)fail(e.message)}
+  }catch(e){if(my===seq&&!keep){if(e instanceof RateErr){let n=20;fail(`업비트 요청 한도 초과 — ${n}초 후 자동 재시도`);
+      const iv=setInterval(()=>{if(my!==seq){clearInterval(iv);return}n--;if(n<=0){clearInterval(iv);load(false)}else fail(`업비트 요청 한도 초과 — ${n}초 후 자동 재시도`)},1000)}else fail(e.message)}}
   finally{if(my===seq)busy=false}}
 
 /* ===== 종목 · 봉 선택 ===== */
 async function init(){
-  try{const all=await get(`${API}/market/all?isDetails=false`);const krw=all.filter(x=>x.market.startsWith('KRW-'));
+  try{const c=store.get('sig_mk',null);const all=c&&Date.now()-c.t<864e5?c.v:await get(`${API}/market/all?isDetails=false`);if(!c||c.v!==all)store.set('sig_mk',{t:Date.now(),v:all.map(x=>({market:x.market,korean_name:x.korean_name}))});const krw=all.filter(x=>x.market.startsWith('KRW-'));
     krw.forEach(x=>names[x.market]=x.korean_name);krw.sort((a,b)=>a.korean_name.localeCompare(b.korean_name,'ko'));
     $('mkt').innerHTML=krw.map(x=>`<option value="${esc(x.market)}">${esc(x.korean_name)} ${esc(x.market.slice(4))}</option>`).join('');
   }catch(e){$('mkt').innerHTML=`<option>${esc(market)}</option>`}
   $('mkt').value=market;
   document.querySelectorAll('#tf button').forEach(b=>b.classList.toggle('on',b.dataset.tf===tf));
   $('watch').value=store.get('sig_w','');
-  load(false);timer=setInterval(()=>{if(!document.hidden)load(true)},30000)}
+  load(false);timer=setInterval(()=>{if(!document.hidden)load(true)},60000)}
 $('mkt').addEventListener('change',e=>{market=e.target.value;store.set('sig_m',market);load(false)});
 $('tf').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;tf=b.dataset.tf;store.set('sig_tf',tf);
   document.querySelectorAll('#tf button').forEach(x=>x.classList.toggle('on',x===b));load(false)});
@@ -327,7 +334,7 @@ $('run').addEventListener('click',async()=>{
   for(let k=0;k<list.length;k++){const m=list[k];$('prog').textContent=`${k+1}/${list.length} ${names[m]||m}`;
     try{const B=await candles(m,tf,2);if(B.length<230)continue;const R=run(B);const lm=R.marks[R.marks.length-1];
       rows.push({m,R,lm,ago:lm?R.last-lm.i:null,s:R.now?R.now.s:null,p:B[B.length-1].c,ch:tk[m]?.signed_change_rate})}catch(e){}
-    await sleep(150)}
+  }
   const rank=r=>r.lm&&r.lm.type==='B'&&r.ago<=3?3:r.R.pos?2:r.lm&&r.lm.type==='S'&&r.ago<=3?0:1;
   rows.sort((a,b)=>rank(b)-rank(a)||(b.s??-999)-(a.s??-999));
   $('res').innerHTML=rows.map(r=>{const t=r.lm&&r.ago<=3?(r.lm.type==='B'?`<span class="tag tb">매수 ${r.ago}봉 전</span>`:`<span class="tag ts">매도 ${r.ago}봉 전</span>`):r.R.pos?'<span class="tag tb">보유 구간</span>':'<span class="tag th">관망</span>';
