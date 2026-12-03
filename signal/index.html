@@ -202,9 +202,10 @@ const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e)
 let market=store.get('sig_m','KRW-BTC'),tf=store.get('sig_tf','60'),bars=[],names={},timer=null,busy=false;
 const fmt=p=>p==null?'-':p>=100?Math.round(p).toLocaleString('ko-KR'):p>=1?p.toLocaleString('ko-KR',{maximumFractionDigits:2}):p.toPrecision(4);
 const pct=x=>x==null?'-':(x>=0?'+':'')+(x*100).toFixed(2)+'%';
-async function get(url){for(let t=0;t<4;t++){const r=await fetch(url);if(r.status===429){await sleep(700*(t+1));continue}if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}throw new Error('요청 한도 초과 — 잠시 후 다시')}
+async function get(url){for(let t=0;t<4;t++){const ac=new AbortController(),to=setTimeout(()=>ac.abort(),10000);let r;
+  try{r=await fetch(url,{signal:ac.signal})}catch(e){clearTimeout(to);if(t<3){await sleep(800);continue}throw new Error(e.name==='AbortError'?'응답 시간 초과':'네트워크 오류')}clearTimeout(to);if(r.status===429){await sleep(700*(t+1));continue}if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}throw new Error('요청 한도 초과 — 잠시 후 다시')}
 async function candles(m,tf,pages){let all=[],to='';
-  for(let p=0;p<pages;p++){const d=await get(`${API}/candles/${TFP[tf]}?market=${m}&count=200${to?'&to='+encodeURIComponent(to):''}`);
+  for(let p=0;p<pages;p++){let d;try{d=await get(`${API}/candles/${TFP[tf]}?market=${m}&count=200${to?'&to='+encodeURIComponent(to):''}`)}catch(e){if(p===0)throw e;break}
     if(!d.length)break;all=all.concat(d);to=d[d.length-1].candle_date_time_utc+'Z';if(d.length<200)break;await sleep(120)}
   const seen=new Set(),out=[];
   for(const x of all.reverse()){const t=Date.parse(x.candle_date_time_utc+'Z')/1000+9*3600;if(seen.has(t))continue;seen.add(t);
@@ -283,16 +284,21 @@ function panel(R,tick){
   $('btn').textContent=`최근 ${n}봉(약 ${days}일), 수수료 반영. 거래가 10회 미만이면 통계로 보기 어렵습니다.`;
 }
 
+let seq=0;
+function fail(msg){$('vd').className='verdict sell';$('vt').textContent='불러오기 실패';$('vs').textContent=msg;$('err').textContent='오류: '+msg}
 async function load(keep){
-  if(busy)return;busy=true;$('err').textContent='';
+  if(keep&&busy)return;const my=++seq;busy=true;$('err').textContent='';const m0=market,tf0=tf;
   try{
-    if(keep&&bars.length){const fresh=await candles(market,tf,1);const m=new Map(bars.map(b=>[b.t,b]));fresh.forEach(b=>m.set(b.t,b));bars=[...m.values()].sort((a,b)=>a.t-b.t).slice(-1000)}
-    else{$('vt').textContent='불러오는 중…';bars=await candles(market,tf,5)}
-    if(bars.length<230)throw new Error('봉 개수가 부족합니다(신규 상장 종목은 더 긴 봉을 선택해 보세요)');
-    const R=run(bars);let tick=null;try{tick=(await get(`${API}/ticker?markets=${market}`))[0]}catch(e){}
+    let nb;
+    if(keep&&bars.length){const fresh=await candles(m0,tf0,1);const m=new Map(bars.map(b=>[b.t,b]));fresh.forEach(b=>m.set(b.t,b));nb=[...m.values()].sort((a,b)=>a.t-b.t).slice(-1000)}
+    else{$('vd').className='verdict';$('vt').textContent='불러오는 중…';$('vs').textContent=`${names[m0]||m0} 시세를 받는 중입니다`;nb=await candles(m0,tf0,5)}
+    if(my!==seq)return;
+    if(nb.length<230)throw new Error(`봉이 ${nb.length}개뿐입니다(최소 230개 필요). 신규 상장 종목은 더 짧은 봉을 골라 보세요`);
+    bars=nb;const R=run(bars);let tick=null;try{tick=(await get(`${API}/ticker?markets=${m0}`))[0]}catch(e){}
+    if(my!==seq)return;
     draw(R,keep);panel(R,tick);
-  }catch(e){$('err').textContent='오류: '+e.message+' — 업비트 API 연결을 확인하세요.'}
-  busy=false}
+  }catch(e){if(my===seq&&!keep)fail(e.message)}
+  finally{if(my===seq)busy=false}}
 
 /* ===== 종목 · 봉 선택 ===== */
 async function init(){
