@@ -1,0 +1,48 @@
+name: 코인 신호 알림
+
+on:
+  schedule:
+    # 업비트 4시간봉 마감(한국시간 01·05·09·13·17·21시) 7분·37분 뒤에 검사
+    - cron: "7,37 0,4,8,12,16,20 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "alert = 새 신호만 / summary = 전체 현황 요약 보내기"
+        default: summary
+        type: choice
+        options: [summary, alert]
+
+concurrency:
+  group: signal-alert
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 보낸 신호 기록 불러오기
+        uses: actions/cache/restore@v4
+        with:
+          path: .state/state.json
+          key: signal-state-${{ github.run_id }}
+          restore-keys: signal-state-
+      - name: 신호 검사 · 텔레그램 발송
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          COINS: ${{ secrets.COINS }}
+          TF: "240"
+          MODE: ${{ github.event.inputs.mode || 'alert' }}
+          STATE: .state/state.json
+        run: python alert/signal_alert.py
+      - name: 보낸 신호 기록 저장
+        if: always() && hashFiles('.state/state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .state/state.json
+          key: signal-state-${{ github.run_id }}
