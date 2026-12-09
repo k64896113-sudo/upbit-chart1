@@ -205,18 +205,26 @@ const pct=x=>x==null?'-':(x>=0?'+':'')+(x*100).toFixed(2)+'%';
 let upNext=0;
 async function slot(){const w=upNext-Date.now();upNext=Math.max(Date.now(),upNext)+250;if(w>0)await sleep(w)} // 초당 4회 이하
 class RateErr extends Error{}
-async function get(url){for(let t=0;t<5;t++){await slot();const ac=new AbortController(),to=setTimeout(()=>ac.abort(),10000);let r;
-  try{r=await fetch(url,{signal:ac.signal})}catch(e){clearTimeout(to);if(t<4){await sleep(1000);continue}throw new Error(e.name==='AbortError'?'응답 시간 초과':'네트워크 오류')}clearTimeout(to);
-  if(r.status===429||r.status===418){const w=1000*(t+1);upNext=Date.now()+w;if($('vt').textContent.startsWith('불러오는'))$('vs').textContent=`업비트 요청 한도 — ${w/1000}초 대기 후 재요청 (${t+1}/5)`;await sleep(w);continue}
-  if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
-  throw new RateErr('업비트 요청 한도 초과')}
-let pageErr='';
-async function candles(m,tf,pages){let all=[],to='';pageErr='';
-  for(let p=0;p<pages;p++){let d;try{d=await get(`${API}/candles/${TFP[tf]}?market=${m}&count=200${to?'&to='+encodeURIComponent(to):''}`)}catch(e){if(p===0)throw e;pageErr=e.message;break}
-    if(!d.length)break;all=all.concat(d);to=d[d.length-1].candle_date_time_utc+'Z';if(d.length<200)break}
+async function get(url,tries=5,lab='업비트'){for(let t=0;t<tries;t++){await slot();const ac=new AbortController(),to=setTimeout(()=>ac.abort(),10000);let r;
+  try{r=await fetch(url,{signal:ac.signal})}catch(e){clearTimeout(to);if(t<tries-1){await sleep(1000);continue}throw new Error(e.name==='AbortError'?lab+' 응답 시간 초과':lab+' 연결 실패')}clearTimeout(to);
+  if(r.status===429||r.status===418){const w=1000*(t+1);upNext=Date.now()+w;if($('vt').textContent.startsWith('불러오는'))$('vs').textContent=`${lab} 요청 한도 — ${w/1000}초 대기 후 재요청 (${t+1}/${tries})`;await sleep(w);continue}
+  if(!r.ok)throw new Error(lab+' HTTP '+r.status);return r.json()}
+  throw new RateErr(lab+' 요청 한도 초과')}
+let pageErr='',src='업비트',upBlockUntil=0;
+const BIT='https://api.bithumb.com/v1';
+async function candlesFrom(base,lab,tries,m,tf,pages){let all=[],to='';
+  for(let p=0;p<pages;p++){let d;try{d=await get(`${base}/candles/${TFP[tf]}?market=${m}&count=200${to?'&to='+encodeURIComponent(to):''}`,tries,lab)}catch(e){if(p===0)throw e;pageErr=e.message;break}
+    if(!Array.isArray(d)||!d.length)break;all=all.concat(d);to=d[d.length-1].candle_date_time_utc+'Z';if(d.length<200)break}
+  return all}
+async function candles(m,tf,pages){pageErr='';let all;
+  // 업비트가 한도에 걸리면 2분간 빗썸(업비트와 같은 형식의 v1 API)으로 대체
+  if(Date.now()<upBlockUntil){all=await candlesFrom(BIT,'빗썸',4,m,tf,pages);src='빗썸'}
+  else{try{all=await candlesFrom(API,'업비트',3,m,tf,pages);src='업비트'}
+    catch(e){if(!(e instanceof RateErr))throw e;upBlockUntil=Date.now()+120000;
+      try{all=await candlesFrom(BIT,'빗썸',4,m,tf,pages);src='빗썸'}catch(e2){throw new RateErr('업비트 요청 한도 초과 · 빗썸 대체도 실패('+e2.message+')')}}}
   const seen=new Set(),out=[];
   for(const x of all.reverse()){const t=Date.parse(x.candle_date_time_utc+'Z')/1000+9*3600;if(seen.has(t))continue;seen.add(t);
-    out.push({t,o:x.opening_price,h:x.high_price,l:x.low_price,c:x.trade_price,v:x.candle_acc_trade_volume})}
+    out.push({t,o:+x.opening_price,h:+x.high_price,l:+x.low_price,c:+x.trade_price,v:+x.candle_acc_trade_volume})}
   return out.sort((a,b)=>a.t-b.t)}
 
 /* ===== 차트 ===== */
@@ -303,7 +311,7 @@ async function load(keep){
     if(nb.length<130)throw new Error(`봉이 ${nb.length}개뿐입니다(최소 130개 필요). 신규 상장 종목은 더 짧은 봉을 골라 보세요`);const pe=pageErr;
     bars=nb;const R=run(bars);let tick=null;try{tick=(await get(`${API}/ticker?markets=${m0}`))[0]}catch(e){}
     if(my!==seq)return;
-    draw(R,keep);panel(R,tick);if(!keep&&R.I.L<200)$('vs').textContent+=` · 과거 시세 ${bars.length}봉만 받아 200EMA 대신 100EMA 사용${pe?' ('+pe+')':''}`;
+    draw(R,keep);panel(R,tick);if(src!=='업비트')$('vs').textContent+=' · 빗썸 시세로 표시(업비트 요청 한도 초과로 대체)';if(!keep&&R.I.L<200)$('vs').textContent+=` · 과거 시세 ${bars.length}봉만 받아 200EMA 대신 100EMA 사용${pe?' ('+pe+')':''}`;
   }catch(e){if(my===seq&&!keep){if(e instanceof RateErr){let n=20;fail(`업비트 요청 한도 초과 — ${n}초 후 자동 재시도`);
       const iv=setInterval(()=>{if(my!==seq){clearInterval(iv);return}n--;if(n<=0){clearInterval(iv);load(false)}else fail(`업비트 요청 한도 초과 — ${n}초 후 자동 재시도`)},1000)}else fail(e.message)}}
   finally{if(my===seq)busy=false}}
