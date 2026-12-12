@@ -4,7 +4,7 @@
   TELEGRAM_TOKEN    텔레그램 봇 토큰 (GitHub Secret)
   TELEGRAM_CHAT_ID  알림 받을 채팅 ID (GitHub Secret, 비어 있으면 봇에게 말 건 채팅으로 ID를 보내 줌)
   COINS             감시 코인 (쉼표 구분, GitHub Secret). 저장소에는 목록을 두지 않음
-  TF                봉 단위: 15, 60, 240, D (기본 240 = 4시간봉)
+  TF                봉 단위: 15, 60, 240, D — 쉼표로 여러 개 가능 (예: 60,240)
   MODE              alert(기본, 새 신호만) | summary(전체 현황 요약 1회 발송)
   STATE             이미 보낸 신호 기록 파일 경로
 """
@@ -19,7 +19,8 @@ TFP = {"15": "minutes/15", "60": "minutes/60", "240": "minutes/240", "D": "days"
 TFN = {"15": "15분봉", "60": "1시간봉", "240": "4시간봉", "D": "일봉"}
 SRC = [("업비트", "https://api.upbit.com/v1"), ("빗썸", "https://api.bithumb.com/v1")]
 CHART = "https://k64896113-sudo.github.io/upbit-chart1/signal/"
-TF = os.environ.get("TF", "240") or "240"
+TFS = [t.strip() for t in (os.environ.get("TF", "240") or "240").split(",") if t.strip()]  # 예: "60,240"
+TF = TFS[0]
 MODE = os.environ.get("MODE", "alert") or "alert"
 STATE = os.environ.get("STATE", os.path.join(os.path.dirname(__file__), "state.json"))
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
@@ -152,6 +153,17 @@ def main():
         except Exception:
             state = {}
     sent = state.get("sent", {})
+    global TF
+    for TF in TFS:
+        check(coins, names, sent)
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=10)
+    state["sent"] = {k: v for k, v in sent.items() if datetime.fromisoformat(v) > cutoff}
+    os.makedirs(os.path.dirname(os.path.abspath(STATE)), exist_ok=True)
+    json.dump(state, open(STATE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+
+def check(coins, names, sent):
     events, rows, fails = [], [], []
     for m in coins:
         if names and m not in names:
@@ -172,7 +184,7 @@ def main():
         for mk in R["marks"]:
             if mk["i"] < R["last"] - 1:
                 continue
-            key = f"{m}|{mk['type']}|{B[mk['i']]['t']}"
+            key = f"{TF}|{m}|{mk['type']}|{B[mk['i']]['t']}"
             if key in sent:
                 continue
             sent[key] = datetime.now(timezone.utc).isoformat()
@@ -204,12 +216,7 @@ def main():
         send("\n".join(lines))
     elif events:
         send("\n\n".join(events) + f'\n\n<a href="{CHART}">시그널 차트 열기</a>\n※ 참고용 신호이며 투자 판단은 본인 책임입니다.')
-    print(f"검사 {len(coins)}개 · 새 신호 {len(events)}개 · 실패 {len(fails)}개")
-
-    cutoff = datetime.now(timezone.utc) - timedelta(days=10)
-    state["sent"] = {k: v for k, v in sent.items() if datetime.fromisoformat(v) > cutoff}
-    os.makedirs(os.path.dirname(os.path.abspath(STATE)), exist_ok=True)
-    json.dump(state, open(STATE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    print(f"[{TFN[TF]}] 검사 {len(coins)}개 · 새 신호 {len(events)}개 · 실패 {len(fails)}개")
 
 
 if __name__ == "__main__":
