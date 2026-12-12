@@ -2,8 +2,8 @@ name: 코인 신호 알림
 
 on:
   schedule:
-    # 매시 정각 7분 뒤 검사: 1시간봉은 매번, 4시간봉은 마감(01·05·09·13·17·21시) 때 새 신호가 생김
-    - cron: "7 * * * *"
+    # 업비트 4시간봉 마감(한국시간 01·05·09·13·17·21시) 7분·37분 뒤에 검사
+    - cron: "7,37 0,4,8,12,16,20 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -36,7 +36,7 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           COINS: ${{ secrets.COINS }}
-          TF: "60,240"
+          TF: "240"
           MODE: ${{ github.event.inputs.mode || 'alert' }}
           STATE: .state/state.json
         run: python alert/signal_alert.py
