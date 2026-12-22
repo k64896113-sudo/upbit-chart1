@@ -1,0 +1,48 @@
+name: 모의 자동매매
+
+on:
+  schedule:
+    - cron: "11 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: autobot-paper
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q requests PyJWT
+      - name: 이전 결과 불러오기
+        run: |
+          mkdir -p "$RUNNER_TEMP/data"
+          if git ls-remote --exit-code origin refs/heads/autobot-data >/dev/null; then
+            git fetch -q --depth 1 origin autobot-data
+            git show FETCH_HEAD:data.json > "$RUNNER_TEMP/data/data.json"
+          elif [ $? -ne 2 ]; then
+            exit 1
+          fi
+      - name: 모의매매 계산과 텔레그램 알림
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python autobot/mobile_paper.py "$RUNNER_TEMP/data/data.json"
+      - name: 결과 저장 (main과 분리된 autobot-data 브랜치)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q --orphan autobot-data
+          git rm -rfq --cached .
+          cp "$RUNNER_TEMP/data/data.json" data.json
+          git add -f data.json
+          git commit -qm "모의매매 결과"
+          git push -qf origin autobot-data

@@ -1,0 +1,9 @@
+{
+  "start": "2026-12-22T21:00:00+09:00",
+  "backtest_days": 730,
+  "markets": ["KRW-BTC", "KRW-ETH", "KRW-XRP", "KRW-SOL"],
+  "budget_krw": 500000,
+  "order_krw": 100000,
+  "max_positions": 4,
+  "daily_loss_limit_pct": 3.0
+}

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>모의 자동매매</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--fg:#15181d;--sub:#5f6875;--line:#e3e6ea;--up:#c92a2a;--down:#1c5fd4}
+@media(prefers-color-scheme:dark){:root{--bg:#101318;--card:#1a1e25;--fg:#eceff3;--sub:#9aa4b2;--line:#2c323c;--up:#ff7b7b;--down:#7aa7ff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+main{max-width:560px;margin:auto;padding:16px 16px 40px}h1{font-size:18px;margin:0}h2{font-size:16px;margin:0 0 8px}
+section{background:var(--card);border-radius:12px;padding:16px;margin-top:12px}
+.sub{color:var(--sub);font-size:14px}.big{font-size:32px;font-weight:700;line-height:1.25}
+.row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}.row>:last-child{text-align:right}b,.big,.row{font-variant-numeric:tabular-nums}
+.up{color:var(--up)}.down{color:var(--down)}svg{width:100%;height:90px;display:block;margin-top:8px}
+#warn{background:#fff3cd;color:#5c4400;border-radius:12px;padding:12px 16px;margin-top:12px}[hidden]{display:none}
+</style></head><body><main>
+<h1>모의 자동매매</h1><div class="sub" id="upd">불러오는 중...</div>
+<div id="warn" hidden></div><div id="body" hidden>
+<section><div class="sub">평가금액 (가상 돈)</div><div class="big" id="eq"></div><div id="ret"></div><svg id="c1" viewBox="0 0 300 90" preserveAspectRatio="none" aria-label="평가금액 추이"></svg><div class="sub" id="cmp"></div></section>
+<section><h2>보유 중</h2><div id="pos"></div></section>
+<section><h2>최근 매도</h2><div id="tr"></div></section>
+<section><h2>과거 2년 백테스트</h2><div id="bt"></div><svg id="c2" viewBox="0 0 300 90" preserveAspectRatio="none" aria-label="백테스트 추이"></svg><div class="sub">수수료와 슬리피지를 반영한 과거 성적입니다. 앞으로의 수익을 보장하지 않습니다.</div></section>
+</div></main><script>
+const $=i=>document.getElementById(i),won=x=>Math.round(x).toLocaleString('ko-KR')+'원',
+pr=x=>x>=100?Math.round(x).toLocaleString('ko-KR'):Number(x.toPrecision(4)).toLocaleString('ko-KR',{maximumFractionDigits:8}),
+pc=x=>(x>0?'+':'')+x.toFixed(1)+'%',cl=x=>x>0?'up':x<0?'down':'',
+dt=t=>new Date(t*1000).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}),
+day=t=>new Date(t*1000).toLocaleDateString('ko-KR',{timeZone:'Asia/Seoul'});
+function row(p,a,a2,b,b2,c){const r=document.createElement('div');r.className='row';for(const[x,y,k]of[[a,a2,''],[b,b2,c||'']]){const d=document.createElement('div'),t=document.createElement('b');t.textContent=x;t.className=k;d.append(t);if(y){const s=document.createElement('div');s.className='sub';s.textContent=y;d.append(s)}r.append(d)}p.append(r)}
+function line(el,v,base){el.replaceChildren();if(v.length<2){el.style.display='none';return}el.style.display='';const lo=Math.min(base,...v),hi=Math.max(base,...v),s=hi-lo||1,y=x=>85-(x-lo)/s*80;
+for(const[pts,col,dash]of[[`0,${y(base)} 300,${y(base)}`,'var(--sub)','4 4'],[v.map((x,i)=>(i/(v.length-1)*300).toFixed(1)+','+y(x).toFixed(1)).join(' '),v.at(-1)>=base?'var(--up)':'var(--down)','']]){const p=document.createElementNS('http://www.w3.org/2000/svg','polyline');p.setAttribute('points',pts);p.setAttribute('fill','none');p.style.stroke=col;p.setAttribute('stroke-width',dash?1:2);p.setAttribute('stroke-dasharray',dash);p.setAttribute('vector-effect','non-scaling-stroke');el.append(p)}}
+function warn(t){$('warn').hidden=!t;$('warn').textContent=t||''}
+function show(d){$('body').hidden=false;$('upd').textContent=`${dt(d.updated)} 갱신, 1시간마다 자동 계산`;
+warn(Date.now()/1000-d.updated>4*3600?'4시간 넘게 갱신되지 않았습니다. GitHub의 Actions 탭에서 모의 자동매매가 멈췄는지 확인하세요.':'');
+$('eq').textContent=won(d.equity);$('ret').textContent=`${pc(d.ret)} (${d.equity>=d.budget?'+':''}${won(d.equity-d.budget)})`;$('ret').className=cl(d.ret);
+line($('c1'),d.curve,d.budget);$('cmp').textContent=`${day(d.start)} 시작, 예산 ${won(d.budget)}. 같은 기간 그냥 보유했다면 ${pc(d.hold)}`;
+$('pos').replaceChildren();$('tr').replaceChildren();$('bt').replaceChildren();
+if(!d.pos.length)$('pos').textContent='없음. 매수 신호를 기다리는 중입니다.';
+for(const p of d.pos)row($('pos'),p.m.slice(4),`매수 ${pr(p.buy)} / 손절 ${pr(p.stop)}`,pc((p.now/p.buy-1)*100),won(p.pnl),cl(p.pnl));
+if(!d.trades.length)$('tr').textContent='아직 없습니다.';
+for(const t of d.trades.slice(-10).reverse())row($('tr'),t.m.slice(4),`${dt(t.out)} ${t.why}`,(t.pnl>0?'+':'')+won(t.pnl),`${pr(t.buy)} → ${pr(t.sell)}`,cl(t.pnl));
+const b=d.bt;row($('bt'),'봇 수익률',`전반 ${pc(b.half1)} / 후반 ${pc(b.half2)}`,pc(b.ret),`최대 낙폭 -${b.mdd.toFixed(1)}%`,cl(b.ret));
+row($('bt'),'그냥 보유',`${day(b.start)} ~ ${day(b.end)}`,pc(b.hold),`최대 낙폭 -${b.hold_mdd.toFixed(1)}%`,cl(b.hold));
+row($('bt'),'거래 횟수','',b.n+'회',`승률 ${b.win.toFixed(0)}%`);line($('c2'),b.curve,d.budget)}
+async function load(){try{const r=await fetch('https://raw.githubusercontent.com/k64896113-sudo/upbit-chart1/autobot-data/data.json?t='+Math.floor(Date.now()/60000));if(!r.ok)throw r.status;show(await r.json())}catch(e){if($('body').hidden)$('upd').textContent='';warn(e===404?'아직 첫 계산 전입니다. 잠시 뒤 다시 열어주세요.':'결과를 불러오지 못했습니다. 인터넷 연결을 확인하세요.')}}
+load();setInterval(load,300000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
+</script></body></html>
