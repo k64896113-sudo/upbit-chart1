@@ -30,8 +30,8 @@ function row(p,a,a2,b,b2,c){const r=document.createElement('div');r.className='r
 function line(el,v,base){el.replaceChildren();if(v.length<2){el.style.display='none';return}el.style.display='';const lo=Math.min(base,...v),hi=Math.max(base,...v),s=hi-lo||1,y=x=>85-(x-lo)/s*80;
 for(const[pts,col,dash]of[[`0,${y(base)} 300,${y(base)}`,'var(--sub)','4 4'],[v.map((x,i)=>(i/(v.length-1)*300).toFixed(1)+','+y(x).toFixed(1)).join(' '),v.at(-1)>=base?'var(--up)':'var(--down)','']]){const p=document.createElementNS('http://www.w3.org/2000/svg','polyline');p.setAttribute('points',pts);p.setAttribute('fill','none');p.style.stroke=col;p.setAttribute('stroke-width',dash?1:2);p.setAttribute('stroke-dasharray',dash);p.setAttribute('vector-effect','non-scaling-stroke');el.append(p)}}
 function warn(t){$('warn').hidden=!t;$('warn').textContent=t||''}
-function show(d){$('body').hidden=false;$('upd').textContent=`${dt(d.updated)} 갱신, 1시간마다 자동 계산`;
-warn(Date.now()/1000-d.updated>4*3600?'4시간 넘게 갱신되지 않았습니다. GitHub의 Actions 탭에서 모의 자동매매가 멈췄는지 확인하세요.':'');
+function show(d){$('body').hidden=false;$('upd').textContent=`${dt(d.updated)} 갱신 (다음 갱신은 몇 시간 걸릴 수 있음)`;
+warn(Date.now()/1000-d.updated>12*3600?'12시간 넘게 갱신되지 않았습니다. GitHub의 Actions 탭에서 모의 자동매매가 멈췄는지 확인하세요.':'');
 $('eq').textContent=won(d.equity);$('ret').textContent=`${pc(d.ret)} (${d.equity>=d.budget?'+':''}${won(d.equity-d.budget)})`;$('ret').className=cl(d.ret);
 line($('c1'),d.curve,d.budget);$('cmp').textContent=`${day(d.start)} 시작, 예산 ${won(d.budget)}. 같은 기간 그냥 보유했다면 ${pc(d.hold)}`;
 $('pos').replaceChildren();$('tr').replaceChildren();$('bt').replaceChildren();
