@@ -1,6 +1,8 @@
 <!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#16233f"><meta name="apple-mobile-web-app-title" content="모의매매">
 <title>모의 자동매매</title>
 <style>
 :root{--bg:#f5f6f8;--card:#fff;--fg:#15181d;--sub:#5f6875;--line:#e3e6ea;--up:#c92a2a;--down:#1c5fd4}
@@ -12,10 +14,10 @@ section{background:var(--card);border-radius:12px;padding:16px;margin-top:12px}
 .row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
 .row:first-of-type{border-top:0}.row>:last-child{text-align:right}b,.big,.row{font-variant-numeric:tabular-nums}
 .up{color:var(--up)}.down{color:var(--down)}svg{width:100%;height:90px;display:block;margin-top:8px}
-#warn{background:#fff3cd;color:#5c4400;border-radius:12px;padding:12px 16px;margin-top:12px}[hidden]{display:none}
+#warn{background:#fff3cd;color:#5c4400;border-radius:12px;padding:12px 16px;margin-top:12px}#inst{width:100%;margin-top:12px;padding:14px;border:0;border-radius:12px;background:#16233f;color:#fff;font:600 16px system-ui,sans-serif}#how{margin-top:12px}[hidden]{display:none!important}
 </style></head><body><main>
 <h1>모의 자동매매</h1><div class="sub" id="upd">불러오는 중...</div>
-<div id="warn" hidden></div><div id="body" hidden>
+<button id="inst" hidden>홈 화면에 설치</button><div id="how" class="sub" hidden></div><div id="warn" hidden></div><div id="body" hidden>
 <section><div class="sub">평가금액 (가상 돈)</div><div class="big" id="eq"></div><div id="ret"></div><svg id="c1" viewBox="0 0 300 90" preserveAspectRatio="none" aria-label="평가금액 추이"></svg><div class="sub" id="cmp"></div></section>
 <section><h2>보유 중</h2><div id="pos"></div></section>
 <section><h2>최근 매도</h2><div id="tr"></div></section>
@@ -43,5 +45,11 @@ const b=d.bt;row($('bt'),'봇 수익률',`전반 ${pc(b.half1)} / 후반 ${pc(b.
 row($('bt'),'그냥 보유',`${day(b.start)} ~ ${day(b.end)}`,pc(b.hold),`최대 낙폭 -${b.hold_mdd.toFixed(1)}%`,cl(b.hold));
 row($('bt'),'거래 횟수','',b.n+'회',`승률 ${b.win.toFixed(0)}%`);line($('c2'),b.curve,d.budget)}
 async function load(){try{const r=await fetch('https://raw.githubusercontent.com/k64896113-sudo/upbit-chart1/autobot-data/data.json?t='+Math.floor(Date.now()/60000));if(!r.ok)throw r.status;show(await r.json())}catch(e){if($('body').hidden)$('upd').textContent='';warn(e===404?'아직 첫 계산 전입니다. 잠시 뒤 다시 열어주세요.':'결과를 불러오지 못했습니다. 인터넷 연결을 확인하세요.')}}
+let ask=null;const app=matchMedia('(display-mode: standalone)').matches||navigator.standalone;
+$('inst').hidden=!!app;
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();ask=e});
+addEventListener('appinstalled',()=>{$('inst').hidden=true;$('how').hidden=true});
+$('inst').onclick=async()=>{if(ask){const a=ask;ask=null;a.prompt();return}const u=navigator.userAgent;$('how').hidden=false;
+$('how').textContent=/KAKAOTALK|NAVER|; wv\)/i.test(u)?'앱 안에서 열린 화면에서는 설치할 수 없습니다. 메뉴에서 "다른 브라우저로 열기"를 눌러 Chrome이나 Safari로 여세요.':/iPhone|iPad/.test(u)?'Safari 아래쪽 공유 버튼을 누르고 "홈 화면에 추가"를 선택하세요.':'브라우저 메뉴(⋮ 또는 ≡)를 누르고 "홈 화면에 추가" 또는 "앱 설치"를 선택하세요.'};
 load();setInterval(load,300000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
 </script></body></html>
